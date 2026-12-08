@@ -8,8 +8,11 @@ only switch equipment today. Changing when things run means using
 another tool, such as the Pentair app or the control panel.
 
 Both kinds of schedule are in scope: **recurring** (runs on the selected
-days every week) and **run-once** (start, stop and days like a recurring
-one, but it runs a single cycle and does not repeat).
+days every week) and **run-once** (a start and days like a recurring
+one, but it runs a single cycle and does not repeat). The controller sets
+a run-once schedule's stop time itself: the start plus the circuit's egg
+timer, whatever stop time is sent (found in the live test; node-screenlogic's
+README says the egg timer "also applies to 'run-once' programs").
 
 ## What the user sees (decided)
 
@@ -162,8 +165,9 @@ requires it at runtime.
   `setScheduleEventById`.
 - `sameSchedule(a, b)` checks a write by reading it back. It compares
   only the fields the user controls, because the controller may rewrite
-  the ones it ignores. Those fields are circuit, start, stop, `dayMask`
-  and the run-once bit. For pool and spa schedules it also compares
+  the ones it ignores. Those fields are circuit, start, stop (recurring
+  only: the egg timer sets a run-once stop), `dayMask` and the run-once
+  bit. For pool and spa schedules it also compares
   `heatCmd` and the set point flag, plus `heatSetPoint` when that flag
   is set. If the real controller still reports mismatches, narrow the
   comparison further rather than report false errors.
@@ -241,7 +245,9 @@ names to `EXPECTED_API` in `test/preload.test.js`.
   Retry button.
 - **Editor view:**
   - Fields: circuit (select), start and stop (`<input type="time">`),
-    and days (seven toggle chips).
+    and days (seven toggle chips). A run-once schedule has no stop input;
+    in its place the editor says how long the circuit's egg timer runs it
+    ("Runs 12 h, set by the circuit's egg timer.").
   - Pool and spa circuits also get a heat mode select and a set point.
     The heat modes come from the existing `getHeatModes()` plus "Don't
     change". The set point has a checkbox, "Set heat set point to",
@@ -314,7 +320,7 @@ read-only.
   - Heat: "Don't change" (`heatCmd` 4) with flag bit 1 cleared.
   - Set point: the matching body's current set point, or 80.
 - **Validation:** at least one day must be selected, and start can't
-  equal stop. A stop earlier than the start is allowed and means the
+  equal stop (recurring only; a run-once schedule needs only a start). A stop earlier than the start is allowed and means the
   schedule ends after midnight.
 - **Deleted elsewhere:** if the schedule being edited disappears from a
   refreshed list, the editor says "This schedule was deleted on the

@@ -86,12 +86,15 @@ function toSetArgs(s) {
 
 // Whether a schedule read back from the controller holds what was written.
 // Compares only what the user controls: the controller may rewrite fields it
-// ignores, such as heat settings on a circuit that is not the pool or spa.
+// ignores, such as heat settings on a circuit that is not the pool or spa,
+// and a run-once schedule's stop time, which it sets to the start plus the
+// circuit's egg timer.
 function sameSchedule(expected, stored, isBody) {
+  const runOnce = (expected.flags & FLAG_RUN_ONCE) !== 0;
   const sameBasics =
     expected.circuitId === stored.circuitId &&
     expected.start === stored.start &&
-    expected.stop === stored.stop &&
+    (runOnce || expected.stop === stored.stop) &&
     expected.dayMask === stored.dayMask &&
     (expected.flags & FLAG_RUN_ONCE) === (stored.flags & FLAG_RUN_ONCE);
   if (!sameBasics || !isBody) return sameBasics;
@@ -116,10 +119,16 @@ function circuitOptions(circuitArray, usedIds) {
   const config = Array.isArray(circuitArray) ? circuitArray : [];
   const options = config
     .filter((c) => c.interface !== 5 || usedIds.includes(c.circuitId))
-    .map((c) => ({ id: c.circuitId, name: c.name || `Circuit ${c.circuitId}`, bodyIndex: bodyIndexForFunction(c.function) }));
+    .map((c) => ({
+      id: c.circuitId,
+      name: c.name || `Circuit ${c.circuitId}`,
+      bodyIndex: bodyIndexForFunction(c.function),
+      // Minutes; the controller runs a run-once schedule this long.
+      eggTimer: c.eggTimer > 0 ? c.eggTimer : null,
+    }));
   for (const id of usedIds) {
     if (!options.some((o) => o.id === id)) {
-      options.push({ id, name: `Circuit ${id}`, bodyIndex: null });
+      options.push({ id, name: `Circuit ${id}`, bodyIndex: null, eggTimer: null });
     }
   }
   return options;
@@ -149,9 +158,13 @@ function changedFields(draft, original) {
   return DRAFT_FIELDS.filter((field) => draft[field] !== original[field]);
 }
 
-function validate(draft) {
+// A run-once schedule has no stop time to check: the controller sets it
+// from the circuit's egg timer.
+function validate(draft, runOnce = false) {
   const errors = [];
-  if (!draft.start || !draft.stop) {
+  if (runOnce) {
+    if (!draft.start) errors.push('Enter a start time.');
+  } else if (!draft.start || !draft.stop) {
     errors.push('Enter a start and a stop time.');
   } else if (draft.start === draft.stop) {
     errors.push("Start and stop can't be the same time.");
@@ -207,11 +220,19 @@ function rebaseEditor(editor, refreshed) {
   return { original: fresh, draft: fresh, deleted: false };
 }
 
+function formatDuration(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (!hours) return `${rest} min`;
+  return rest ? `${hours} h ${rest} min` : `${hours} h`;
+}
+
 function sortByStart(list) {
   return [...list].sort((a, b) => a.start - b.start || a.id - b.id);
 }
 
 module.exports = {
+  formatDuration,
   DAY_KEYS,
   ALL_DAYS,
   FLAG_RUN_ONCE,

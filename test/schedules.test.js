@@ -29,10 +29,10 @@ const schedule = {
 };
 
 const circuitArray = [
-  { circuitId: 6, name: 'Pool', function: 2, interface: 0 },
-  { circuitId: 1, name: 'Spa', function: 1, interface: 1 },
-  { circuitId: 9, name: 'Aux Hidden', function: 0, interface: 5 },
-  { circuitId: 4, name: 'Cleaner', function: 5, interface: 0 },
+  { circuitId: 6, name: 'Pool', function: 2, interface: 0, eggTimer: 720 },
+  { circuitId: 1, name: 'Spa', function: 1, interface: 1, eggTimer: 60 },
+  { circuitId: 9, name: 'Aux Hidden', function: 0, interface: 5, eggTimer: 720 },
+  { circuitId: 4, name: 'Cleaner', function: 5, interface: 0, eggTimer: 90 },
 ];
 
 describe('time conversion', () => {
@@ -139,26 +139,34 @@ describe('sameSchedule', () => {
   test('unknown flag bits do not count', () => {
     expect(s.sameSchedule(body, { ...body, flags: body.flags | 0x10 }, true)).toBe(true);
   });
+
+  // The controller sets a run-once schedule's stop time to its start plus the
+  // circuit's egg timer, whatever stop time was sent.
+  test('a run-once schedule ignores the stop time, which the egg timer sets', () => {
+    const once = { ...schedule, runOnce: true, flags: 0x1, start: 180, stop: 185 };
+    expect(s.sameSchedule(once, { ...once, stop: 900 }, false)).toBe(true);
+    expect(s.sameSchedule(once, { ...once, start: 240, stop: 960 }, false)).toBe(false);
+  });
 });
 
 describe('circuitOptions', () => {
   test('offers named circuits, marks pool and spa, and hides interface 5', () => {
     expect(s.circuitOptions(circuitArray, [])).toEqual([
-      { id: 6, name: 'Pool', bodyIndex: 0 },
-      { id: 1, name: 'Spa', bodyIndex: 1 },
-      { id: 4, name: 'Cleaner', bodyIndex: null },
+      { id: 6, name: 'Pool', bodyIndex: 0, eggTimer: 720 },
+      { id: 1, name: 'Spa', bodyIndex: 1, eggTimer: 60 },
+      { id: 4, name: 'Cleaner', bodyIndex: null, eggTimer: 90 },
     ]);
   });
 
   test('always offers circuits that schedules use, even hidden or unknown ones', () => {
     const options = s.circuitOptions(circuitArray, [9, 42]);
-    expect(options).toContainEqual({ id: 9, name: 'Aux Hidden', bodyIndex: null });
-    expect(options).toContainEqual({ id: 42, name: 'Circuit 42', bodyIndex: null });
+    expect(options).toContainEqual({ id: 9, name: 'Aux Hidden', bodyIndex: null, eggTimer: 720 });
+    expect(options).toContainEqual({ id: 42, name: 'Circuit 42', bodyIndex: null, eggTimer: null });
     expect(options).toHaveLength(5);
   });
 
   test('works without a circuit config', () => {
-    expect(s.circuitOptions(undefined, [7])).toEqual([{ id: 7, name: 'Circuit 7', bodyIndex: null }]);
+    expect(s.circuitOptions(undefined, [7])).toEqual([{ id: 7, name: 'Circuit 7', bodyIndex: null, eggTimer: null }]);
   });
 });
 
@@ -256,6 +264,23 @@ describe('validate', () => {
 
   test('allows a schedule that ends after midnight', () => {
     expect(s.validate({ ...valid, start: '22:00', stop: '02:00' })).toEqual([]);
+  });
+
+  // A run-once schedule's stop time comes from the circuit's egg timer.
+  test('asks a run-once schedule only for a start time', () => {
+    expect(s.validate({ ...valid, stop: '08:00' }, true)).toEqual([]);
+    expect(s.validate({ ...valid, stop: '' }, true)).toEqual([]);
+    expect(s.validate({ ...valid, start: '' }, true)).toEqual(['Enter a start time.']);
+  });
+});
+
+describe('formatDuration', () => {
+  test.each([
+    [720, '12 h'],
+    [90, '1 h 30 min'],
+    [45, '45 min'],
+  ])('%i minutes reads as %s', (minutes, text) => {
+    expect(s.formatDuration(minutes)).toBe(text);
   });
 });
 

@@ -159,7 +159,7 @@ function EditorActions({ editor, canSave, onSave, onCancel, onConfirm, onDelete,
 function ScheduleEditor({ editor, options, heatModes, onDraft, onConfirm, onSave, onDelete, onBack, onCancel, onClose }) {
   const { draft, original } = editor;
   const changed = S.changedFields(draft, original);
-  const errors = S.validate(draft);
+  const errors = S.validate(draft, editor.runOnce);
   const option = options.find((o) => o.id === draft.circuitId);
   const isBody = !!option && option.bodyIndex !== null;
   // A new schedule can be saved as it is; an existing one once it changed.
@@ -219,17 +219,30 @@ function ScheduleEditor({ editor, options, heatModes, onDraft, onConfirm, onSave
             'aria-label': 'Start time',
           })
         ),
-        e(
-          Field,
-          { label: 'Stop', changed: changed.includes('stop') },
-          e('input', {
-            type: 'time',
-            className: 'schedule-input',
-            value: draft.stop,
-            onChange: (evt) => set('stop')(evt.target.value),
-            'aria-label': 'Stop time',
-          })
-        )
+        editor.runOnce
+          ? // The controller sets a run-once stop time from the egg timer.
+            e(
+              Field,
+              { label: 'Stop' },
+              e(
+                'p',
+                { className: 'schedule-note' },
+                option && option.eggTimer
+                  ? `Runs ${S.formatDuration(option.eggTimer)}, set by the circuit's egg timer.`
+                  : "Set by the circuit's egg timer."
+              )
+            )
+          : e(
+              Field,
+              { label: 'Stop', changed: changed.includes('stop') },
+              e('input', {
+                type: 'time',
+                className: 'schedule-input',
+                value: draft.stop,
+                onChange: (evt) => set('stop')(evt.target.value),
+                'aria-label': 'Stop time',
+              })
+            )
       ),
       e(
         Field,

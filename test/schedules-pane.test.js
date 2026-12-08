@@ -14,7 +14,7 @@ const draft = {
   heatSetPoint: 80,
 };
 
-function renderEditor(overrides) {
+function renderEditor(overrides, options = [{ id: 6, name: 'Pool', bodyIndex: 0, eggTimer: 720 }]) {
   const editor = {
     id: 3,
     runOnce: false,
@@ -31,7 +31,7 @@ function renderEditor(overrides) {
   return renderToStaticMarkup(
     React.createElement(ScheduleEditor, {
       editor,
-      options: [{ id: 6, name: 'Pool', bodyIndex: 0 }],
+      options,
       heatModes: [{ value: 0, name: 'Off' }],
       onDraft: noop,
       onConfirm: noop,
@@ -49,6 +49,18 @@ describe('ScheduleEditor', () => {
   // closes on success, so the fields are locked until the save settles.
   test('locks the fields while a save is in flight', () => {
     expect(renderEditor({ busy: 'save' })).toMatch(/<fieldset class="schedule-editor-fields" disabled=""/);
+  });
+
+  test('a recurring schedule has a stop time', () => {
+    expect(renderEditor({ runOnce: false })).toContain('aria-label="Stop time"');
+  });
+
+  // The controller sets a run-once schedule's stop time from the circuit's
+  // egg timer, so the editor says how long it runs instead of asking.
+  test('a run-once schedule shows how long the egg timer runs it', () => {
+    const html = renderEditor({ runOnce: true, flags: 1 });
+    expect(html).not.toContain('aria-label="Stop time"');
+    expect(html).toContain('Runs 12 h, set by the circuit&#x27;s egg timer.');
   });
 
   test('leaves the fields editable otherwise', () => {

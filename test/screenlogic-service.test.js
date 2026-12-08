@@ -352,7 +352,9 @@ describe('screenlogic service wrapper', () => {
 
     // A controller that keeps its schedule lists in memory: writes change
     // them, reads return them.
-    function fakeController({ recurring = [], runOnce = [], nextId = 7 } = {}) {
+    // Like the real controller, a run-once schedule's stop time is its start
+    // plus the circuit's egg timer, whatever stop time was sent.
+    function fakeController({ recurring = [], runOnce = [], nextId = 7, eggTimer = 720 } = {}) {
       const lists = { 0: recurring, 1: runOnce };
       const find = (id) => [0, 1].find((type) => lists[type].some((x) => x.scheduleId === id));
       jest.spyOn(sched(), 'getScheduleDataAsync').mockImplementation(async (type) => ({
@@ -364,7 +366,17 @@ describe('screenlogic service wrapper', () => {
           const type = find(id);
           lists[type] = lists[type].map((x) =>
             x.scheduleId === id
-              ? { scheduleId: id, circuitId, startTime: hhmm(start), stopTime: hhmm(stop), dayMask, flags, heatCmd, heatSetPoint, days: [] }
+              ? {
+                  scheduleId: id,
+                  circuitId,
+                  startTime: hhmm(start),
+                  stopTime: hhmm(type === 1 ? (start + eggTimer) % 1440 : stop),
+                  dayMask,
+                  flags,
+                  heatCmd,
+                  heatSetPoint,
+                  days: [],
+                }
               : x
           );
           return { senderId: 0, val: true };
@@ -502,6 +514,15 @@ describe('screenlogic service wrapper', () => {
       expect(getSpy).toHaveBeenCalledTimes(2);
     });
 
+    test('createSchedule accepts the stop time the controller sets for a run-once schedule', async () => {
+      const lists = fakeController({ nextId: 2, eggTimer: 720 });
+      const fields = { ...normalized(null, true), circuitId: 12, start: 180, stop: 185, dayMask: 0x1 };
+
+      await expect(service.createSchedule(fields, false)).resolves.toEqual({ ...fields, id: 2, stop: 900 });
+      expect(sched().deleteScheduleEventByIdAsync).not.toHaveBeenCalled();
+      expect(lists[1].map((x) => x.scheduleId)).toEqual([2]);
+    });
+
     test('createSchedule uses the id from the add acknowledgement', async () => {
       const lists = fakeController({ recurring: [rawSchedule(1)], nextId: 7 });
       const fields = { ...normalized(null), start: 1320, stop: 120, dayMask: 0x7f };
@@ -527,7 +548,8 @@ describe('screenlogic service wrapper', () => {
       await until(() => added);
       ScreenLogic.screenlogic.emit('scheduleChanged');
 
-      await expect(creating).resolves.toEqual({ ...fields, id: 5 });
+      // 480 + the 720-minute egg timer: the stop time the controller sets.
+      await expect(creating).resolves.toEqual({ ...fields, id: 5, stop: 1200 });
       expect(sched().addNewScheduleEventAsync).toHaveBeenCalledWith(1);
       expect(sched().setScheduleEventByIdAsync.mock.calls[0][0]).toBe(5);
     });
