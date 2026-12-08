@@ -350,14 +350,54 @@ async function readSchedulesUntil(runOnce, check) {
   return check(second) ? second : null;
 }
 
-async function writeAndVerifySchedule(schedule, isBody) {
-  await writeSchedule(() => screenlogic.schedule.setScheduleEventByIdAsync(...toSetArgs(schedule)));
-  const stored = (list) => list.find((s) => s.id === schedule.id);
-  const list = await readSchedulesUntil(schedule.runOnce, (l) => !!stored(l) && sameSchedule(schedule, stored(l), isBody));
-  if (!list) {
-    throw new Error("The controller didn't keep the change. Try again.");
+// Runs a write and reports its error instead of throwing it. A library
+// rejection does not show the write failed: node-screenlogic times out after
+// 2.5 s whenever the controller confirms with scheduleChanged, which only
+// reaches this app when it is registered for push messages. Callers read the
+// schedules back to learn what happened.
+async function attemptWrite(call) {
+  try {
+    return { result: await writeSchedule(call), error: null };
+  } catch (error) {
+    return { result: undefined, error };
   }
+}
+
+// Reads back after a write until check(list) holds. Throws the write's own
+// error when there was one, else `failure`.
+async function verifyWrite(writeError, runOnce, check, failure) {
+  let list;
+  try {
+    list = await readSchedulesUntil(runOnce, check);
+  } catch (readError) {
+    throw writeError || readError;
+  }
+  if (!list) {
+    throw writeError || new Error(failure);
+  }
+  return list;
+}
+
+async function writeAndVerifySchedule(schedule, isBody) {
+  const { error } = await attemptWrite(() => screenlogic.schedule.setScheduleEventByIdAsync(...toSetArgs(schedule)));
+  const stored = (list) => list.find((s) => s.id === schedule.id);
+  const list = await verifyWrite(
+    error,
+    schedule.runOnce,
+    (l) => !!stored(l) && sameSchedule(schedule, stored(l), isBody),
+    "The controller didn't keep the change. Try again."
+  );
   return stored(list);
+}
+
+// Deletes a blank schedule left by a failed create. Returns whether it is gone.
+async function removeBlankSchedule(id, runOnce) {
+  await attemptWrite(() => screenlogic.schedule.deleteScheduleEventByIdAsync(id));
+  try {
+    return !(await readSchedules(runOnce)).some((s) => s.id === id);
+  } catch (err) {
+    return false;
+  }
 }
 
 function listSchedules() {
@@ -372,44 +412,46 @@ function saveSchedule(schedule, isBody) {
   return enqueueSchedule(() => writeAndVerifySchedule(schedule, isBody));
 }
 
+const BLANK_MAY_REMAIN = 'A blank schedule may remain on the controller.';
+
 // Adding a schedule creates a blank one; filling it in is a second command.
 // If that fails, the blank schedule is deleted again.
 function createSchedule(schedule, isBody) {
   return enqueueSchedule(async () => {
     const { runOnce } = schedule;
     const before = new Set((await readSchedules(runOnce)).map((s) => s.id));
-    const ack = await writeSchedule(() =>
+    const { result: ack, error: addError } = await attemptWrite(() =>
       screenlogic.schedule.addNewScheduleEventAsync(runOnce ? SCHEDULE_TYPE_RUN_ONCE : SCHEDULE_TYPE_RECURRING)
     );
 
     let id = ack && typeof ack.val === 'number' ? ack.val : null;
     if (id === null) {
-      // Confirmed by scheduleChanged, which carries no id: the new schedule
-      // is the one that was not there before.
+      // No id came back (confirmed by scheduleChanged, or the add timed out):
+      // the new schedule is the one that was not there before.
       const added = (list) => list.filter((s) => !before.has(s.id));
-      const list = await readSchedulesUntil(runOnce, (l) => added(l).length === 1);
-      if (!list) {
-        throw new Error("Couldn't find the new schedule on the controller.");
+      const list = await verifyWrite(addError, runOnce, (l) => added(l).length > 0, "Couldn't find the new schedule on the controller.");
+      const fresh = added(list);
+      if (fresh.length > 1) {
+        throw new Error(`Couldn't tell which schedule is the new one. ${BLANK_MAY_REMAIN}`);
       }
-      id = added(list)[0].id;
+      id = fresh[0].id;
     }
 
     try {
       return await writeAndVerifySchedule({ ...schedule, id }, isBody);
     } catch (err) {
-      await writeSchedule(() => screenlogic.schedule.deleteScheduleEventByIdAsync(id)).catch(() => {});
-      throw err;
+      if (await removeBlankSchedule(id, runOnce)) {
+        throw err;
+      }
+      throw new Error(`${err.message} ${BLANK_MAY_REMAIN}`);
     }
   });
 }
 
 function deleteSchedule(id, runOnce) {
   return enqueueSchedule(async () => {
-    await writeSchedule(() => screenlogic.schedule.deleteScheduleEventByIdAsync(id));
-    const list = await readSchedulesUntil(runOnce, (l) => !l.some((s) => s.id === id));
-    if (!list) {
-      throw new Error("The controller didn't delete the schedule. Try again.");
-    }
+    const { error } = await attemptWrite(() => screenlogic.schedule.deleteScheduleEventByIdAsync(id));
+    await verifyWrite(error, runOnce, (l) => !l.some((s) => s.id === id), "The controller didn't delete the schedule. Try again.");
   });
 }
 

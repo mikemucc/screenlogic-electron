@@ -542,6 +542,91 @@ describe('screenlogic service wrapper', () => {
       expect(lists[0].map((x) => x.scheduleId)).toEqual([1]);
     });
 
+    // node-screenlogic times out after 2.5 s even when the controller applied
+    // the write, e.g. when it answers with scheduleChanged but this app is not
+    // registered for push messages. The read-back decides, not the library.
+    const timeout = (what) => new Error(`time out waiting for ${what} response`);
+
+    test('saveSchedule succeeds when the library times out but the controller applied the change', async () => {
+      fakeController({ recurring: [rawSchedule(3)] });
+      const applySet = sched().setScheduleEventByIdAsync.getMockImplementation();
+      sched().setScheduleEventByIdAsync.mockImplementation(async (...args) => {
+        await applySet(...args);
+        throw timeout('set schedule');
+      });
+      const edited = { ...normalized(3), stop: 1080 };
+
+      await expect(service.saveSchedule(edited, false)).resolves.toEqual(edited);
+    });
+
+    test('saveSchedule reports the library error when the change did not land', async () => {
+      fakeController({ recurring: [rawSchedule(3)] });
+      sched().setScheduleEventByIdAsync.mockRejectedValue(timeout('set schedule'));
+
+      await expect(service.saveSchedule({ ...normalized(3), stop: 1080 }, false)).rejects.toThrow(
+        'time out waiting for set schedule response'
+      );
+    });
+
+    test('createSchedule fills in a schedule the add created before timing out', async () => {
+      const lists = fakeController({ recurring: [rawSchedule(1)], nextId: 7 });
+      const applyAdd = sched().addNewScheduleEventAsync.getMockImplementation();
+      sched().addNewScheduleEventAsync.mockImplementation(async (type) => {
+        await applyAdd(type);
+        throw timeout('add new schedule');
+      });
+      const fields = { ...normalized(null), dayMask: 0x7f };
+
+      await expect(service.createSchedule(fields, false)).resolves.toEqual({ ...fields, id: 7 });
+      expect(lists[0].map((x) => x.scheduleId)).toEqual([1, 7]);
+      expect(lists[0][1].dayMask).toBe(0x7f);
+    });
+
+    test('createSchedule reports the add error when no schedule appeared', async () => {
+      const lists = fakeController({ recurring: [rawSchedule(1)] });
+      sched().addNewScheduleEventAsync.mockRejectedValue(timeout('add new schedule'));
+
+      await expect(service.createSchedule(normalized(null), false)).rejects.toThrow('time out waiting for add new schedule response');
+      expect(sched().setScheduleEventByIdAsync).not.toHaveBeenCalled();
+      expect(lists[0].map((x) => x.scheduleId)).toEqual([1]);
+    });
+
+    test('createSchedule does not guess when two new schedules appear', async () => {
+      const lists = fakeController({ recurring: [rawSchedule(1)], nextId: 7 });
+      const applyAdd = sched().addNewScheduleEventAsync.getMockImplementation();
+      sched().addNewScheduleEventAsync.mockImplementation(async (type) => {
+        await applyAdd(type);
+        await applyAdd(type); // another client added one at the same time
+        throw timeout('add new schedule');
+      });
+
+      await expect(service.createSchedule(normalized(null), false)).rejects.toThrow('A blank schedule may remain on the controller.');
+      expect(sched().setScheduleEventByIdAsync).not.toHaveBeenCalled();
+      expect(lists[0].map((x) => x.scheduleId)).toEqual([1, 7, 8]);
+    });
+
+    test('createSchedule says a blank schedule may remain when removing it fails', async () => {
+      fakeController({ recurring: [rawSchedule(1)], nextId: 7 });
+      sched().setScheduleEventByIdAsync.mockRejectedValue(timeout('set schedule'));
+      sched().deleteScheduleEventByIdAsync.mockRejectedValue(timeout('delete schedule'));
+
+      const creating = service.createSchedule(normalized(null), false);
+      await expect(creating).rejects.toThrow('time out waiting for set schedule response');
+      await expect(creating).rejects.toThrow('A blank schedule may remain on the controller.');
+    });
+
+    test('deleteSchedule succeeds when the library times out but the schedule is gone', async () => {
+      const lists = fakeController({ recurring: [rawSchedule(3), rawSchedule(4)] });
+      const applyDelete = sched().deleteScheduleEventByIdAsync.getMockImplementation();
+      sched().deleteScheduleEventByIdAsync.mockImplementation(async (id) => {
+        await applyDelete(id);
+        throw timeout('delete schedule');
+      });
+
+      await expect(service.deleteSchedule(3, false)).resolves.toBeUndefined();
+      expect(lists[0].map((x) => x.scheduleId)).toEqual([4]);
+    });
+
     test('deleteSchedule confirms the schedule is gone', async () => {
       const lists = fakeController({ recurring: [rawSchedule(3), rawSchedule(4)] });
 

@@ -5,12 +5,20 @@
 // Bundled into out/renderer.js with renderer.js; it reaches the controller
 // only through window.screenlogic.
 const React = require('react');
-const { useEffect, useState, useRef, useCallback, useMemo } = React;
+const { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } = React;
 const e = React.createElement;
 const S = require('./schedules');
 
 // Several scheduleChanged messages can arrive for one change; fetch once.
 const REFRESH_DEBOUNCE_MS = 300;
+const PANE_MARGIN_PX = 12;
+
+// Where the pane's top edge goes, given the header's bottom edge in the
+// viewport. Below the header, so the calendar button that toggles the pane
+// stays visible; at the margin once the header has scrolled away.
+function paneTop(headerBottom) {
+  return Math.max(PANE_MARGIN_PX, headerBottom + PANE_MARGIN_PX);
+}
 
 const TABS = [
   { key: 'recurring', label: 'Recurring', empty: 'No recurring schedules.' },
@@ -186,6 +194,11 @@ function ScheduleEditor({ editor, options, heatModes, onDraft, onConfirm, onSave
       { className: 'schedule-editor-body' },
       editor.deleted && e('p', { className: 'schedule-banner deleted', role: 'alert' }, 'This schedule was deleted on the controller.'),
       !editor.deleted && changed.length > 0 && e('p', { className: 'schedule-banner unsaved' }, '● Unsaved changes'),
+      // Locked while a save or delete runs: the editor closes when it
+      // succeeds, so an edit made meanwhile would be lost.
+      e(
+        'fieldset',
+        { className: 'schedule-editor-fields', disabled: !!editor.busy },
       e(
         Field,
         { label: 'Circuit', changed: changed.includes('circuitId') },
@@ -290,7 +303,8 @@ function ScheduleEditor({ editor, options, heatModes, onDraft, onConfirm, onSave
             }),
             '°F'
           )
-        ),
+        )
+      ),
       errors.length > 0 && e('ul', { className: 'schedule-errors' }, errors.map((msg) => e('li', { key: msg }, msg))),
       editor.error && e('p', { className: 'schedules-inline-error', role: 'alert' }, editor.error)
     ),
@@ -359,6 +373,22 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
     paneRef.current?.focus();
   }, [open, load]);
 
+  const [top, setTop] = useState(PANE_MARGIN_PX);
+  useLayoutEffect(() => {
+    if (!open) return undefined;
+    const place = () => {
+      const header = document.querySelector('.header');
+      setTop(paneTop(header ? header.getBoundingClientRect().bottom : 0));
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, { passive: true });
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place);
+    };
+  }, [open]);
+
   // Schedules changed on the controller (from this app or any other).
   useEffect(() => {
     let timer = null;
@@ -424,6 +454,9 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
     } catch (err) {
       if (!mountedRef.current) return;
       setEditor((ed) => ed && { ...ed, busy: false, error: err.message || 'Something went wrong. Try again.' });
+      // A failed write may still have changed something (say, left a blank
+      // schedule), so show what the controller holds now.
+      load();
     }
   };
 
@@ -446,11 +479,12 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
   return e(
     React.Fragment,
     null,
-    e('div', { className: `schedules-backdrop${open ? ' open' : ''}`, onClick: onClose, 'aria-hidden': 'true' }),
+    e('div', { className: `schedules-backdrop${open ? ' open' : ''}`, style: { top }, onClick: onClose, 'aria-hidden': 'true' }),
     e(
       'aside',
       {
         className: `schedules-pane${open ? ' open' : ''}`,
+        style: { top, height: `calc(100vh - ${top + PANE_MARGIN_PX}px)` },
         role: 'dialog',
         'aria-label': 'Schedules',
         'aria-hidden': open ? undefined : 'true',
@@ -496,4 +530,4 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
   );
 }
 
-module.exports = { SchedulesPane };
+module.exports = { SchedulesPane, ScheduleEditor, paneTop };
