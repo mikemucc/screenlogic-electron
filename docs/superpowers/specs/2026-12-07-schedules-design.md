@@ -21,7 +21,9 @@ README says the egg timer "also applies to 'run-once' programs").
 - The pane is an **overlay**. It slides in from the right, full height,
   over the dashboard and does not push or resize it. It may cover the
   calendar icon (the user's decision): a ✕ button in the pane closes it,
-  as do Esc and a click on the dimmed area outside it.
+  as do Esc and a click on the dimmed area outside it. Esc first
+  dismisses an open confirmation. While the pane is open the dashboard
+  behind it is inert, and on close focus returns to the calendar icon.
 - The pane opens on a **list** of schedules. Clicking a row opens that
   schedule in an **editor** inside the pane (the list/editor approach,
   "B" below).

@@ -523,6 +523,76 @@ describe('screenlogic service wrapper', () => {
       expect(lists[1].map((x) => x.scheduleId)).toEqual([2]);
     });
 
+    // node-screenlogic leaves its reply listener behind when a call times out.
+    function timingOutLibraryCall(event) {
+      return () =>
+        new Promise((resolve, reject) => {
+          ScreenLogic.screenlogic.once(event, resolve);
+          reject(new Error('time out waiting for a reply'));
+        });
+    }
+
+    test('a timed-out schedule read leaves no listener behind', async () => {
+      const before = ScreenLogic.screenlogic.listenerCount('getScheduleData');
+      jest.spyOn(sched(), 'getScheduleDataAsync').mockImplementation(timingOutLibraryCall('getScheduleData'));
+
+      await expect(service.listSchedules()).rejects.toThrow('time out');
+      expect(ScreenLogic.screenlogic.listenerCount('getScheduleData')).toBe(before);
+    });
+
+    test('a timed-out schedule write leaves no listener behind', async () => {
+      fakeController({ recurring: [rawSchedule(3)] });
+      const before = ScreenLogic.screenlogic.listenerCount('setScheduleEventById');
+      sched().setScheduleEventByIdAsync.mockImplementation(timingOutLibraryCall('setScheduleEventById'));
+
+      await expect(service.saveSchedule({ ...normalized(3), start: 500 }, false)).rejects.toThrow('time out');
+      expect(ScreenLogic.screenlogic.listenerCount('setScheduleEventById')).toBe(before);
+    });
+
+    // A late reply to an earlier read can answer the next one, which may be
+    // for the other kind of schedule.
+    test('a schedule list of the other kind is read again', async () => {
+      const replies = [[rawSchedule(1)], [rawSchedule(1)], [rawSchedule(5, { flags: 1 })]];
+      jest.spyOn(sched(), 'getScheduleDataAsync').mockImplementation(async () => ({ senderId: 0, data: replies.shift() }));
+
+      const lists = await service.listSchedules();
+      expect(lists.runOnce.map((x) => x.id)).toEqual([5]);
+      expect(sched().getScheduleDataAsync).toHaveBeenCalledTimes(3);
+    });
+
+    test('a list that is still of the other kind when read again is taken as it is', async () => {
+      jest.spyOn(sched(), 'getScheduleDataAsync').mockImplementation(async () => ({ senderId: 0, data: [rawSchedule(1)] }));
+
+      const lists = await service.listSchedules();
+      expect(lists.runOnce.map((x) => x.id)).toEqual([1]);
+    });
+
+    test('a write the controller refuses fails at once with the refusal', async () => {
+      fakeController({ recurring: [rawSchedule(3)] });
+      let sent = false;
+      sched().setScheduleEventByIdAsync.mockImplementation(() => {
+        sent = true;
+        return new Promise(() => {});
+      });
+
+      const saving = service.saveSchedule({ ...normalized(3), start: 500 }, false);
+      await until(() => sent);
+      ScreenLogic.screenlogic.emit('badParameter');
+      await expect(saving).rejects.toThrow('The controller refused the change.');
+    });
+
+    test('createSchedule finds the new schedule by comparing lists when the add reports no usable id', async () => {
+      fakeController({ recurring: [rawSchedule(1)], nextId: 7 });
+      const realAdd = sched().addNewScheduleEventAsync.getMockImplementation();
+      sched().addNewScheduleEventAsync.mockImplementation(async (type) => {
+        await realAdd(type);
+        return { senderId: 0, val: 0 };
+      });
+      const fields = { ...normalized(null), dayMask: 0x7f };
+
+      await expect(service.createSchedule(fields, false)).resolves.toEqual({ ...fields, id: 7 });
+    });
+
     test('createSchedule uses the id from the add acknowledgement', async () => {
       const lists = fakeController({ recurring: [rawSchedule(1)], nextId: 7 });
       const fields = { ...normalized(null), start: 1320, stop: 120, dayMask: 0x7f };

@@ -312,6 +312,7 @@ const App = () => {
   const [controllerIP, setControllerIP] = useState("");
   const [pump, setPump] = useState(null);
   const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const schedulesBtnRef = useRef(null);
   const closeSchedules = useCallback(() => setSchedulesOpen(false), []);
 
   const configRef = useRef(null);
@@ -795,12 +796,14 @@ const App = () => {
     );
   }
 
+  // While the schedules pane is open, the dashboard behind it is inert: Tab
+  // stays in the pane and nothing behind it can be clicked or focused.
   return e(
     "div",
     { className: "app-shell" },
     e(
       "div",
-      { className: "header" },
+      { className: "header", inert: schedulesOpen },
       e(
         "div",
         { className: "header-brand" },
@@ -873,6 +876,7 @@ const App = () => {
         e("button",
           {
             className: `header-schedules-btn${schedulesOpen ? " active" : ""}`,
+            ref: schedulesBtnRef,
             onClick: () => setSchedulesOpen((v) => !v),
             "aria-label": "Schedules",
             "aria-pressed": schedulesOpen ? "true" : "false",
@@ -888,7 +892,7 @@ const App = () => {
     ),
     e(
       "div",
-      { className: "bodies-grid" },
+      { className: "bodies-grid", inert: schedulesOpen },
       bodies.map((body) =>
         e(BodyCard, {
           key: body.index,
@@ -902,7 +906,7 @@ const App = () => {
       )
     ),
     (lights && lights.length > 0) || (features && features.length > 0) ?
-      e("div", { className: "lights-features-row" },
+      e("div", { className: "lights-features-row", inert: schedulesOpen },
         lights && lights.length > 0 &&
           e(LightsCard, {
             lights,
@@ -927,6 +931,7 @@ const App = () => {
     e(SchedulesPane, {
       open: schedulesOpen,
       onClose: closeSchedules,
+      openerRef: schedulesBtnRef,
       circuitArray: controllerConfigRef.current?.circuitArray ?? configRef.current?.circuitArray,
       heatModes: bodies[0]?.heatModes ?? [],
       setPoints: [bodies[0]?.setPoint, bodies[1]?.setPoint],

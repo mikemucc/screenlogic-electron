@@ -25,6 +25,7 @@ const SET_POINT_MAX = 104;
 const DEFAULT_SET_POINT = 80;
 
 const DRAFT_FIELDS = ['circuitId', 'start', 'stop', 'dayMask', 'heatCmd', 'applySetPoint', 'heatSetPoint'];
+const HEAT_FIELDS = ['heatCmd', 'applySetPoint', 'heatSetPoint'];
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -154,14 +155,24 @@ function draftFrom(s) {
   };
 }
 
-function changedFields(draft, original) {
-  return DRAFT_FIELDS.filter((field) => draft[field] !== original[field]);
+// Fields that differ and would be written differently: heat settings count
+// only for the pool or spa, and the set point only when it applies (the
+// editor hides it otherwise, and scheduleFrom keeps the stored one).
+function changedFields(draft, original, isBody = true) {
+  return DRAFT_FIELDS.filter((field) => {
+    if (!isBody && HEAT_FIELDS.includes(field)) return false;
+    if (field === 'heatSetPoint' && !draft.applySetPoint) return false;
+    return draft[field] !== original[field];
+  });
 }
 
 // A run-once schedule has no stop time to check: the controller sets it
 // from the circuit's egg timer.
 function validate(draft, runOnce = false) {
   const errors = [];
+  if (!(draft.circuitId > 0)) {
+    errors.push('Pick a circuit.');
+  }
   if (runOnce) {
     if (!draft.start) errors.push('Enter a start time.');
   } else if (!draft.start || !draft.stop) {
@@ -178,7 +189,13 @@ function validate(draft, runOnce = false) {
   return errors;
 }
 
-function scheduleFrom(draft, base) {
+// The schedule to write. Only what the editor shows comes from the draft: a
+// circuit that is not the pool or spa gets "Don't change" and no set point,
+// and a set point that does not apply keeps the stored value
+// (base.original, when there is one).
+function scheduleFrom(draft, base, isBody = true) {
+  const applySetPoint = isBody && draft.applySetPoint;
+  const stored = base.original ? base.original.heatSetPoint : draft.heatSetPoint;
   return {
     id: base.id,
     runOnce: base.runOnce,
@@ -186,9 +203,9 @@ function scheduleFrom(draft, base) {
     start: timeToMinutes(draft.start),
     stop: timeToMinutes(draft.stop),
     dayMask: draft.dayMask,
-    flags: withFlags(base.flags, { runOnce: base.runOnce, applySetPoint: draft.applySetPoint }),
-    heatCmd: draft.heatCmd,
-    heatSetPoint: draft.heatSetPoint,
+    flags: withFlags(base.flags, { runOnce: base.runOnce, applySetPoint }),
+    heatCmd: isBody ? draft.heatCmd : HEAT_CMD_DONT_CHANGE,
+    heatSetPoint: applySetPoint ? draft.heatSetPoint : Number.isFinite(stored) ? stored : DEFAULT_SET_POINT,
   };
 }
 
@@ -206,18 +223,33 @@ function defaultsForNew({ runOnce, options, today, setPoints }) {
   };
 }
 
-// Applies a refreshed schedule list to an open editor: a clean draft follows
-// the controller, a dirty one is kept, and a vanished schedule is flagged.
+// Applies a refreshed schedule list to an open editor. The user's edits are
+// kept; every other field, and the flags, follow the controller, so saving
+// does not undo a change made elsewhere. A vanished schedule is flagged.
 function rebaseEditor(editor, refreshed) {
   const stored = refreshed.find((x) => x.id === editor.id);
   if (!stored) {
     return { original: editor.original, draft: editor.draft, deleted: true };
   }
-  if (changedFields(editor.draft, editor.original).length > 0) {
-    return { original: editor.original, draft: editor.draft, deleted: false };
-  }
   const fresh = draftFrom(stored);
-  return { original: fresh, draft: fresh, deleted: false };
+  const draft = { ...fresh };
+  for (const field of DRAFT_FIELDS) {
+    if (editor.draft[field] !== editor.original[field]) draft[field] = editor.draft[field];
+  }
+  return { original: fresh, draft, deleted: false, flags: stored.flags };
+}
+
+// What Esc does: dismiss an open confirmation, else close the pane.
+function escapeAction(editor) {
+  return editor && editor.confirm ? 'dismiss' : 'close';
+}
+
+// Circuits for the pane: rows name every listed schedule, hidden circuits
+// included; the editor offers a hidden circuit only to a schedule that uses it.
+function paneCircuitOptions(circuitArray, lists, editorCircuitId) {
+  const used = lists ? [...lists.recurring, ...lists.runOnce].map((s) => s.circuitId) : [];
+  const own = editorCircuitId === null || editorCircuitId === undefined ? [] : [editorCircuitId];
+  return { rows: circuitOptions(circuitArray, used), editor: circuitOptions(circuitArray, own) };
 }
 
 function formatDuration(minutes) {
@@ -233,6 +265,8 @@ function sortByStart(list) {
 
 module.exports = {
   formatDuration,
+  escapeAction,
+  paneCircuitOptions,
   DAY_KEYS,
   ALL_DAYS,
   FLAG_RUN_ONCE,

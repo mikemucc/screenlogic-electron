@@ -64,7 +64,13 @@ function ScheduleList({ tab, onTab, lists, loading, error, onRetry, options, hea
     body = e(
       React.Fragment,
       null,
-      error && e('p', { className: 'schedules-inline-error', role: 'alert' }, error),
+      error &&
+        e(
+          'div',
+          { className: 'schedules-inline-error with-retry', role: 'alert' },
+          e('span', null, error),
+          e('button', { className: 'schedule-btn', onClick: onRetry }, 'Retry')
+        ),
       schedules.length === 0
         ? e('p', { className: 'schedules-status' }, current.empty)
         : schedules.map((schedule) =>
@@ -158,10 +164,10 @@ function EditorActions({ editor, canSave, onSave, onCancel, onConfirm, onDelete,
 
 function ScheduleEditor({ editor, options, heatModes, onDraft, onConfirm, onSave, onDelete, onBack, onCancel, onClose }) {
   const { draft, original } = editor;
-  const changed = S.changedFields(draft, original);
-  const errors = S.validate(draft, editor.runOnce);
   const option = options.find((o) => o.id === draft.circuitId);
   const isBody = !!option && option.bodyIndex !== null;
+  const changed = S.changedFields(draft, original, isBody);
+  const errors = S.validate(draft, editor.runOnce);
   // A new schedule can be saved as it is; an existing one once it changed.
   const canSave = (editor.id === null || changed.length > 0) && errors.length === 0 && !editor.deleted && !editor.busy;
   const kind = editor.runOnce ? 'Run once' : 'Recurring';
@@ -325,7 +331,7 @@ function ScheduleEditor({ editor, options, heatModes, onDraft, onConfirm, onSave
   );
 }
 
-function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
+function SchedulesPane({ open, onClose, openerRef, circuitArray, heatModes, setPoints }) {
   const [tab, setTab] = useState('recurring');
   const [lists, setLists] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -372,11 +378,15 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
     }
   }, []);
 
+  // Focus moves into the pane on open and, on close, back to the control that
+  // opened it (openerRef: the calendar button). Not to whatever had focus
+  // before: on macOS a clicked button does not take focus.
   useEffect(() => {
-    if (!open) return;
+    if (!open) return undefined;
     load();
     paneRef.current?.focus();
-  }, [open, load]);
+    return () => openerRef?.current?.focus();
+  }, [open, load, openerRef]);
 
   // Schedules changed on the controller (from this app or any other).
   useEffect(() => {
@@ -395,18 +405,26 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (evt) => {
-      if (evt.key === 'Escape') onClose();
+      if (evt.key !== 'Escape') return;
+      if (S.escapeAction(editorRef.current) === 'dismiss') {
+        setEditor((ed) => ed && { ...ed, confirm: null });
+      } else {
+        onClose();
+      }
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
   const editorCircuitId = editor ? editor.original.circuitId : null;
-  const usedIds = useMemo(() => {
-    const ids = lists ? [...lists.recurring, ...lists.runOnce].map((s) => s.circuitId) : [];
-    return editorCircuitId === null ? ids : [...ids, editorCircuitId];
-  }, [lists, editorCircuitId]);
-  const options = useMemo(() => S.circuitOptions(circuitArray, usedIds), [circuitArray, usedIds]);
+  const { rows: rowOptions, editor: options } = useMemo(
+    () => S.paneCircuitOptions(circuitArray, lists, editorCircuitId),
+    [circuitArray, lists, editorCircuitId]
+  );
+  const isBodyCircuit = (circuitId) => {
+    const option = options.find((o) => o.id === circuitId);
+    return !!option && option.bodyIndex !== null;
+  };
 
   const openSchedule = useCallback((schedule) => {
     const draft = S.draftFrom(schedule);
@@ -424,7 +442,7 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
   const closeEditor = () => setEditor(null);
   const back = () => {
     const ed = editorRef.current;
-    if (S.changedFields(ed.draft, ed.original).length > 0) {
+    if (S.changedFields(ed.draft, ed.original, isBodyCircuit(ed.draft.circuitId)).length > 0) {
       setConfirm('discard');
     } else {
       closeEditor();
@@ -451,7 +469,7 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
 
   const save = (isBody) => {
     const ed = editorRef.current;
-    const schedule = S.scheduleFrom(ed.draft, ed);
+    const schedule = S.scheduleFrom(ed.draft, ed, isBody);
     runEditorAction('save', () =>
       ed.id === null
         ? window.screenlogic.createSchedule(schedule, isBody)
@@ -508,7 +526,7 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
               loading,
               error,
               onRetry: load,
-              options,
+              options: rowOptions,
               heatModes,
               onOpen: openSchedule,
               onNew: newSchedule,
@@ -518,4 +536,4 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
   );
 }
 
-module.exports = { SchedulesPane, ScheduleEditor };
+module.exports = { SchedulesPane, ScheduleEditor, ScheduleList };

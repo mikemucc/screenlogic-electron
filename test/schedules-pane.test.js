@@ -2,7 +2,7 @@
 
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const { ScheduleEditor } = require('../src/schedules-pane');
+const { ScheduleEditor, ScheduleList } = require('../src/schedules-pane');
 
 const draft = {
   circuitId: 6,
@@ -43,6 +43,28 @@ function renderEditor(overrides, options = [{ id: 6, name: 'Pool', bodyIndex: 0,
     })
   );
 }
+
+describe('ScheduleList', () => {
+  // A refresh that fails keeps the list on screen; Retry tries again.
+  test('offers Retry when a refresh fails', () => {
+    const noop = () => {};
+    const html = renderToStaticMarkup(
+      React.createElement(ScheduleList, {
+        tab: 'recurring',
+        onTab: noop,
+        lists: { recurring: [], runOnce: [] },
+        loading: false,
+        error: 'Could not load schedules.',
+        onRetry: noop,
+        options: [],
+        heatModes: [],
+        onOpen: noop,
+        onNew: noop,
+      })
+    );
+    expect(html).toMatch(/schedules-inline-error[^>]*>.*Could not load schedules\..*<button[^>]*>Retry<\/button>/);
+  });
+});
 
 describe('ScheduleEditor', () => {
   // An edit made while a save is in flight would be lost when the editor

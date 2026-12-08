@@ -208,6 +208,29 @@ describe('drafts', () => {
     expect(s.changedFields({ ...draft, dayMask: 0x7f, heatCmd: 4 }, draft)).toEqual(['dayMask', 'heatCmd']);
   });
 
+  // Fields the editor hides, or that are not written, are not changes.
+  test('changedFields ignores heat settings on a circuit that is not the pool or spa', () => {
+    expect(s.changedFields({ ...draft, heatCmd: 4, applySetPoint: true }, draft, false)).toEqual([]);
+  });
+
+  test('changedFields counts the set point only when it applies', () => {
+    expect(s.changedFields({ ...draft, heatSetPoint: NaN }, draft, true)).toEqual([]);
+    expect(s.changedFields({ ...draft, applySetPoint: true, heatSetPoint: 90 }, draft, true)).toEqual(['applySetPoint', 'heatSetPoint']);
+  });
+
+  test('scheduleFrom writes no heat settings for a circuit that is not the pool or spa', () => {
+    const edited = { ...draft, circuitId: 12, applySetPoint: true, heatSetPoint: 90 };
+    const result = s.scheduleFrom(edited, { id: 3, runOnce: false, flags: 0x6, original: draft }, false);
+    expect(result.heatCmd).toBe(4);
+    expect(result.flags).toBe(0x4);
+    expect(result.heatSetPoint).toBe(84);
+  });
+
+  test('scheduleFrom keeps the stored set point when the set point does not apply', () => {
+    const edited = { ...draft, heatSetPoint: NaN };
+    expect(s.scheduleFrom(edited, { id: 3, runOnce: false, flags: 0, original: draft }, true).heatSetPoint).toBe(84);
+  });
+
   test('scheduleFrom an untouched draft gives back the original schedule', () => {
     const base = { id: schedule.id, runOnce: schedule.runOnce, flags: schedule.flags };
     expect(s.scheduleFrom(s.draftFrom(schedule), base)).toEqual(schedule);
@@ -244,6 +267,11 @@ describe('validate', () => {
     expect(s.validate(valid)).toEqual([]);
   });
 
+  // With no circuit config, a new schedule starts on circuit 0.
+  test('requires a circuit', () => {
+    expect(s.validate({ ...valid, circuitId: 0 })).toEqual(['Pick a circuit.']);
+  });
+
   test('requires at least one day', () => {
     expect(s.validate({ ...valid, dayMask: 0 })).toEqual(['Pick at least one day.']);
   });
@@ -271,6 +299,30 @@ describe('validate', () => {
     expect(s.validate({ ...valid, stop: '08:00' }, true)).toEqual([]);
     expect(s.validate({ ...valid, stop: '' }, true)).toEqual([]);
     expect(s.validate({ ...valid, start: '' }, true)).toEqual(['Enter a start time.']);
+  });
+});
+
+describe('escapeAction', () => {
+  test('Esc dismisses an open confirmation first', () => {
+    expect(s.escapeAction({ confirm: 'delete' })).toBe('dismiss');
+  });
+
+  test('otherwise Esc closes the pane', () => {
+    expect(s.escapeAction({ confirm: null })).toBe('close');
+    expect(s.escapeAction(null)).toBe('close');
+  });
+});
+
+describe('paneCircuitOptions', () => {
+  const lists = { recurring: [{ ...schedule, id: 1, circuitId: 9 }], runOnce: [] };
+
+  test('names every listed schedule, hidden circuits included', () => {
+    expect(s.paneCircuitOptions(circuitArray, lists, null).rows.map((o) => o.id)).toContain(9);
+  });
+
+  test('offers a hidden circuit only in the editor of a schedule that uses it', () => {
+    expect(s.paneCircuitOptions(circuitArray, lists, 6).editor.map((o) => o.id)).toEqual([6, 1, 4]);
+    expect(s.paneCircuitOptions(circuitArray, lists, 9).editor.map((o) => o.id)).toContain(9);
   });
 });
 
@@ -327,10 +379,19 @@ describe('rebaseEditor', () => {
     expect(result.draft.stop).toBe('18:00');
   });
 
-  test("a dirty draft keeps the user's edits", () => {
+  // Another app changed the stop time while this one edits the start: the
+  // edit is kept and the other change is not overwritten on save.
+  test("a dirty draft keeps the user's edits and takes the rest from the controller", () => {
     const draft = { ...original, start: '07:00' };
     const result = s.rebaseEditor({ id: 3, original, draft }, [{ ...schedule, stop: 1080 }]);
-    expect(result).toEqual({ original, draft, deleted: false });
+    expect(result.original).toEqual({ ...original, stop: '18:00' });
+    expect(result.draft).toEqual({ ...original, start: '07:00', stop: '18:00' });
+    expect(result.deleted).toBe(false);
+  });
+
+  test('takes the flags the controller holds now', () => {
+    const result = s.rebaseEditor({ id: 3, flags: 0x4, original, draft: original }, [{ ...schedule, flags: 0x14 }]);
+    expect(result.flags).toBe(0x14);
   });
 
   test('a schedule missing from the refresh is marked deleted and the draft is kept', () => {
