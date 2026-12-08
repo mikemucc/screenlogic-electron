@@ -2,15 +2,24 @@
 
 const os = require('os');
 const ScreenLogic = require('node-screenlogic');
+const { normalizeSchedule, toSetArgs, sameSchedule } = require('./schedules');
 const { FindUnits, RemoteLogin, screenlogic } = ScreenLogic;
 
 const SHUTDOWN_TIMEOUT_MS = 1500;
+const SCHEDULE_TYPE_RECURRING = 0;
+const SCHEDULE_TYPE_RUN_ONCE = 1;
+
+// How long to wait before reading a schedule back a second time, when the
+// first read does not show the write yet. Mutable so tests can shorten it.
+const scheduleTiming = { readBackRetryMs: 500 };
 
 let currentFinder = null;
 let currentRemoteLogin = null;
 let clientRegistered = false;
 const closedFinders = new WeakSet();
 const equipmentStateListeners = new Set();
+const schedulesChangedListeners = new Set();
+let scheduleQueue = Promise.resolve();
 
 function getBroadcastAddresses(interfaces = os.networkInterfaces()) {
   const addresses = new Set();
@@ -122,6 +131,7 @@ async function connect() {
   // closeAsync() removes every listener on the unit, so attach again for each
   // connection or subscribers stop receiving updates after a reconnect.
   attachEquipmentStateDispatcher();
+  attachSchedulesChangedDispatcher();
   return screenlogic.connectAsync();
 }
 
@@ -289,6 +299,120 @@ async function getScheduleData(scheduleType, senderId) {
   return screenlogic.schedule.getScheduleDataAsync(scheduleType, senderId);
 }
 
+// node-screenlogic waits for each reply with unit.once('<event>'), and replies
+// carry no request id: two schedule requests in flight at once (say, reading
+// recurring and run-once schedules) would both resolve with the first reply.
+// So every schedule operation below runs alone, start to finish, in this
+// queue. A failed operation does not stop the ones after it.
+function enqueueSchedule(task) {
+  const run = scheduleQueue.then(task);
+  scheduleQueue = run.catch(() => {});
+  return run;
+}
+
+// The controller acknowledges a schedule add, set, or delete either with that
+// command's reply or with a generic scheduleChanged message. node-screenlogic
+// waits only for the former, so on scheduleChanged its promise rejects with a
+// timeout although the write succeeded. Take whichever arrives first. Resolves
+// with the library's result, or undefined when scheduleChanged came first.
+function writeSchedule(call) {
+  return new Promise((resolve, reject) => {
+    const onChanged = () => resolve(undefined);
+    screenlogic.once('scheduleChanged', onChanged);
+    const settle = (finish) => (value) => {
+      screenlogic.removeListener('scheduleChanged', onChanged);
+      finish(value);
+    };
+    // Handling the rejection here also keeps a late timeout, after
+    // scheduleChanged has already resolved this promise, from going unhandled.
+    Promise.resolve()
+      .then(call)
+      .then(settle(resolve), settle(reject));
+  });
+}
+
+async function readSchedules(runOnce) {
+  const result = await screenlogic.schedule.getScheduleDataAsync(runOnce ? SCHEDULE_TYPE_RUN_ONCE : SCHEDULE_TYPE_RECURRING);
+  const data = result && Array.isArray(result.data) ? result.data : [];
+  return data.map((raw) => normalizeSchedule(raw, runOnce));
+}
+
+// Reads one kind of schedule until check(list) holds, at most twice: the
+// controller may not show a write on the first read. Returns the list, or
+// null if the check still fails.
+async function readSchedulesUntil(runOnce, check) {
+  const first = await readSchedules(runOnce);
+  if (check(first)) {
+    return first;
+  }
+  await new Promise((resolve) => setTimeout(resolve, scheduleTiming.readBackRetryMs));
+  const second = await readSchedules(runOnce);
+  return check(second) ? second : null;
+}
+
+async function writeAndVerifySchedule(schedule, isBody) {
+  await writeSchedule(() => screenlogic.schedule.setScheduleEventByIdAsync(...toSetArgs(schedule)));
+  const stored = (list) => list.find((s) => s.id === schedule.id);
+  const list = await readSchedulesUntil(schedule.runOnce, (l) => !!stored(l) && sameSchedule(schedule, stored(l), isBody));
+  if (!list) {
+    throw new Error("The controller didn't keep the change. Try again.");
+  }
+  return stored(list);
+}
+
+function listSchedules() {
+  return enqueueSchedule(async () => {
+    const recurring = await readSchedules(false);
+    const runOnce = await readSchedules(true);
+    return { recurring, runOnce };
+  });
+}
+
+function saveSchedule(schedule, isBody) {
+  return enqueueSchedule(() => writeAndVerifySchedule(schedule, isBody));
+}
+
+// Adding a schedule creates a blank one; filling it in is a second command.
+// If that fails, the blank schedule is deleted again.
+function createSchedule(schedule, isBody) {
+  return enqueueSchedule(async () => {
+    const { runOnce } = schedule;
+    const before = new Set((await readSchedules(runOnce)).map((s) => s.id));
+    const ack = await writeSchedule(() =>
+      screenlogic.schedule.addNewScheduleEventAsync(runOnce ? SCHEDULE_TYPE_RUN_ONCE : SCHEDULE_TYPE_RECURRING)
+    );
+
+    let id = ack && typeof ack.val === 'number' ? ack.val : null;
+    if (id === null) {
+      // Confirmed by scheduleChanged, which carries no id: the new schedule
+      // is the one that was not there before.
+      const added = (list) => list.filter((s) => !before.has(s.id));
+      const list = await readSchedulesUntil(runOnce, (l) => added(l).length === 1);
+      if (!list) {
+        throw new Error("Couldn't find the new schedule on the controller.");
+      }
+      id = added(list)[0].id;
+    }
+
+    try {
+      return await writeAndVerifySchedule({ ...schedule, id }, isBody);
+    } catch (err) {
+      await writeSchedule(() => screenlogic.schedule.deleteScheduleEventByIdAsync(id)).catch(() => {});
+      throw err;
+    }
+  });
+}
+
+function deleteSchedule(id, runOnce) {
+  return enqueueSchedule(async () => {
+    await writeSchedule(() => screenlogic.schedule.deleteScheduleEventByIdAsync(id));
+    const list = await readSchedulesUntil(runOnce, (l) => !l.some((s) => s.id === id));
+    if (!list) {
+      throw new Error("The controller didn't delete the schedule. Try again.");
+    }
+  });
+}
+
 async function getChemHistoryData(fromTime, toTime, senderId) {
   return screenlogic.chem.getChemHistoryDataAsync(fromTime, toTime, senderId);
 }
@@ -338,6 +462,35 @@ function unsubscribeEquipmentState(callback) {
   equipmentStateListeners.delete(callback);
 }
 
+// The controller sends scheduleChanged when schedules change, including from
+// another app or the control panel (given addClient succeeded).
+function dispatchSchedulesChanged() {
+  for (const listener of schedulesChangedListeners) {
+    try {
+      listener();
+    } catch (err) {
+      // As with equipmentState: a pending schedule write waits on a later
+      // listener of the same event.
+      console.error('scheduleChanged listener failed:', err);
+    }
+  }
+}
+
+function attachSchedulesChangedDispatcher() {
+  if (!screenlogic.listeners('scheduleChanged').includes(dispatchSchedulesChanged)) {
+    screenlogic.on('scheduleChanged', dispatchSchedulesChanged);
+  }
+}
+
+function subscribeSchedulesChanged(callback) {
+  schedulesChangedListeners.add(callback);
+  attachSchedulesChangedDispatcher();
+}
+
+function unsubscribeSchedulesChanged(callback) {
+  schedulesChangedListeners.delete(callback);
+}
+
 module.exports = {
   getBroadcastAddresses,
   findLocalUnits,
@@ -382,6 +535,11 @@ module.exports = {
   addNewScheduleEvent,
   deleteScheduleEventById,
   getScheduleData,
+  listSchedules,
+  saveSchedule,
+  createSchedule,
+  deleteSchedule,
+  scheduleTiming,
   getChemHistoryData,
   getChemicalData,
   getIntellichlorConfig,
@@ -390,4 +548,6 @@ module.exports = {
   screenlogic,
   subscribeEquipmentState,
   unsubscribeEquipmentState,
+  subscribeSchedulesChanged,
+  unsubscribeSchedulesChanged,
 };

@@ -315,4 +315,293 @@ describe('screenlogic service wrapper', () => {
       service.unsubscribeEquipmentState(other);
     });
   });
+
+  describe('schedules', () => {
+    const sched = () => ScreenLogic.screenlogic.schedule;
+    const hhmm = (min) => String(Math.floor(min / 60) * 100 + (min % 60)).padStart(4, '0');
+    const rawSchedule = (id, overrides = {}) => ({
+      scheduleId: id,
+      circuitId: 6,
+      startTime: '0800',
+      stopTime: '1730',
+      dayMask: 0x1f,
+      flags: 0,
+      heatCmd: 4,
+      heatSetPoint: 80,
+      days: [],
+      ...overrides,
+    });
+    const normalized = (id, runOnce = false) => ({
+      id,
+      runOnce,
+      circuitId: 6,
+      start: 480,
+      stop: 1050,
+      dayMask: 0x1f,
+      flags: runOnce ? 1 : 0,
+      heatCmd: 4,
+      heatSetPoint: 80,
+    });
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    async function until(condition) {
+      for (let i = 0; i < 50 && !condition(); i++) {
+        await flush();
+      }
+      expect(condition()).toBe(true);
+    }
+
+    // A controller that keeps its schedule lists in memory: writes change
+    // them, reads return them.
+    function fakeController({ recurring = [], runOnce = [], nextId = 7 } = {}) {
+      const lists = { 0: recurring, 1: runOnce };
+      const find = (id) => [0, 1].find((type) => lists[type].some((x) => x.scheduleId === id));
+      jest.spyOn(sched(), 'getScheduleDataAsync').mockImplementation(async (type) => ({
+        senderId: 0,
+        data: lists[type].map((x) => ({ ...x })),
+      }));
+      jest.spyOn(sched(), 'setScheduleEventByIdAsync').mockImplementation(
+        async (id, circuitId, start, stop, dayMask, flags, heatCmd, heatSetPoint) => {
+          const type = find(id);
+          lists[type] = lists[type].map((x) =>
+            x.scheduleId === id
+              ? { scheduleId: id, circuitId, startTime: hhmm(start), stopTime: hhmm(stop), dayMask, flags, heatCmd, heatSetPoint, days: [] }
+              : x
+          );
+          return { senderId: 0, val: true };
+        }
+      );
+      jest.spyOn(sched(), 'addNewScheduleEventAsync').mockImplementation(async (type) => {
+        const id = nextId++;
+        lists[type] = [...lists[type], rawSchedule(id, { circuitId: 0, startTime: '0000', stopTime: '0000', dayMask: 0, flags: type })];
+        return { senderId: 0, val: id };
+      });
+      jest.spyOn(sched(), 'deleteScheduleEventByIdAsync').mockImplementation(async (id) => {
+        const type = find(id);
+        lists[type] = lists[type].filter((x) => x.scheduleId !== id);
+        return { senderId: 0, val: true };
+      });
+      return lists;
+    }
+
+    beforeEach(async () => {
+      // init creates the unit's schedule methods, which these tests mock.
+      await service.initWithUnit(dummyUnit);
+      service.scheduleTiming.readBackRetryMs = 0;
+    });
+
+    test('listSchedules reads recurring, then run-once, and normalizes both', async () => {
+      const replies = [];
+      const getSpy = jest
+        .spyOn(sched(), 'getScheduleDataAsync')
+        .mockImplementation((type) => new Promise((resolve) => replies.push({ type, resolve })));
+
+      const result = service.listSchedules();
+      await until(() => replies.length === 1);
+      expect(getSpy.mock.calls).toEqual([[0]]);
+      await flush();
+      expect(replies).toHaveLength(1);
+
+      replies[0].resolve({ data: [rawSchedule(3)] });
+      await until(() => replies.length === 2);
+      expect(replies[1].type).toBe(1);
+      replies[1].resolve({ data: [rawSchedule(4, { flags: 1 })] });
+
+      await expect(result).resolves.toEqual({ recurring: [normalized(3)], runOnce: [normalized(4, true)] });
+    });
+
+    test('schedule requests run one at a time', async () => {
+      const replies = [];
+      jest
+        .spyOn(sched(), 'getScheduleDataAsync')
+        .mockImplementation((type) => new Promise((resolve) => replies.push({ type, resolve })));
+      const deleteSpy = jest.spyOn(sched(), 'deleteScheduleEventByIdAsync').mockResolvedValue({ val: true });
+
+      const listing = service.listSchedules();
+      const deleting = service.deleteSchedule(3, false);
+      await until(() => replies.length === 1);
+      replies[0].resolve({ data: [rawSchedule(3)] });
+      await until(() => replies.length === 2);
+      expect(deleteSpy).not.toHaveBeenCalled();
+      replies[1].resolve({ data: [] });
+
+      await listing;
+      await until(() => deleteSpy.mock.calls.length === 1);
+      await until(() => replies.length === 3);
+      replies[2].resolve({ data: [] });
+      await expect(deleting).resolves.toBeUndefined();
+    });
+
+    test('a failed request does not block the next one', async () => {
+      jest
+        .spyOn(sched(), 'getScheduleDataAsync')
+        .mockRejectedValueOnce(new Error('time out waiting for schedule data'))
+        .mockResolvedValue({ data: [] });
+
+      await expect(service.listSchedules()).rejects.toThrow('time out waiting for schedule data');
+      await expect(service.listSchedules()).resolves.toEqual({ recurring: [], runOnce: [] });
+    });
+
+    test('saveSchedule sends the set arguments and returns the stored copy', async () => {
+      fakeController({ recurring: [rawSchedule(3)] });
+      const edited = { ...normalized(3), stop: 1080, flags: 0x4 };
+
+      await expect(service.saveSchedule(edited, false)).resolves.toEqual(edited);
+      expect(sched().setScheduleEventByIdAsync).toHaveBeenCalledWith(3, 6, 480, 1080, 0x1f, 0x4, 4, 80);
+    });
+
+    test('a write confirmed by scheduleChanged succeeds and its late timeout is swallowed', async () => {
+      fakeController({ recurring: [rawSchedule(3)] });
+      const realSet = sched().setScheduleEventByIdAsync.getMockImplementation();
+      let rejectLate;
+      sched().setScheduleEventByIdAsync.mockImplementation((...args) => {
+        realSet(...args);
+        return new Promise((resolve, reject) => {
+          rejectLate = reject;
+        });
+      });
+      const unhandled = jest.fn();
+      process.on('unhandledRejection', unhandled);
+      const listenersBefore = ScreenLogic.screenlogic.listenerCount('scheduleChanged');
+
+      try {
+        const edited = { ...normalized(3), stop: 1080 };
+        const saving = service.saveSchedule(edited, false);
+        await until(() => rejectLate !== undefined);
+        ScreenLogic.screenlogic.emit('scheduleChanged');
+        await expect(saving).resolves.toEqual(edited);
+
+        rejectLate(new Error('time out waiting for set schedule response'));
+        await flush();
+        await flush();
+        expect(unhandled).not.toHaveBeenCalled();
+        expect(ScreenLogic.screenlogic.listenerCount('scheduleChanged')).toBe(listenersBefore);
+      } finally {
+        process.removeListener('unhandledRejection', unhandled);
+      }
+    });
+
+    test('saveSchedule reads back again when the first read is stale', async () => {
+      const edited = { ...normalized(3), stop: 1080 };
+      jest.spyOn(sched(), 'setScheduleEventByIdAsync').mockResolvedValue({ val: true });
+      const getSpy = jest
+        .spyOn(sched(), 'getScheduleDataAsync')
+        .mockResolvedValueOnce({ data: [rawSchedule(3)] })
+        .mockResolvedValueOnce({ data: [rawSchedule(3, { stopTime: '1800' })] });
+
+      await expect(service.saveSchedule(edited, false)).resolves.toEqual(edited);
+      expect(getSpy).toHaveBeenCalledTimes(2);
+    });
+
+    test('saveSchedule reports a change the controller did not keep', async () => {
+      jest.spyOn(sched(), 'setScheduleEventByIdAsync').mockResolvedValue({ val: true });
+      const getSpy = jest.spyOn(sched(), 'getScheduleDataAsync').mockResolvedValue({ data: [rawSchedule(3)] });
+
+      await expect(service.saveSchedule({ ...normalized(3), stop: 1080 }, false)).rejects.toThrow(
+        "The controller didn't keep the change. Try again."
+      );
+      expect(getSpy).toHaveBeenCalledTimes(2);
+    });
+
+    test('createSchedule uses the id from the add acknowledgement', async () => {
+      const lists = fakeController({ recurring: [rawSchedule(1)], nextId: 7 });
+      const fields = { ...normalized(null), start: 1320, stop: 120, dayMask: 0x7f };
+
+      await expect(service.createSchedule(fields, false)).resolves.toEqual({ ...fields, id: 7 });
+      expect(sched().addNewScheduleEventAsync).toHaveBeenCalledWith(0);
+      expect(sched().setScheduleEventByIdAsync.mock.calls[0][0]).toBe(7);
+      expect(lists[0].map((x) => x.scheduleId)).toEqual([1, 7]);
+    });
+
+    test('createSchedule finds the new id by comparing lists when the add is confirmed by scheduleChanged', async () => {
+      fakeController({ runOnce: [rawSchedule(1, { flags: 1 }), rawSchedule(2, { flags: 1 })], nextId: 5 });
+      const realAdd = sched().addNewScheduleEventAsync.getMockImplementation();
+      let added = false;
+      sched().addNewScheduleEventAsync.mockImplementation((type) => {
+        realAdd(type);
+        added = true;
+        return new Promise(() => {});
+      });
+      const fields = { ...normalized(null, true), dayMask: 0x1 };
+
+      const creating = service.createSchedule(fields, false);
+      await until(() => added);
+      ScreenLogic.screenlogic.emit('scheduleChanged');
+
+      await expect(creating).resolves.toEqual({ ...fields, id: 5 });
+      expect(sched().addNewScheduleEventAsync).toHaveBeenCalledWith(1);
+      expect(sched().setScheduleEventByIdAsync.mock.calls[0][0]).toBe(5);
+    });
+
+    test('createSchedule deletes the blank schedule when filling it in fails', async () => {
+      const lists = fakeController({ recurring: [rawSchedule(1)], nextId: 7 });
+      const failure = new Error('time out waiting for set schedule response');
+      sched().setScheduleEventByIdAsync.mockRejectedValue(failure);
+
+      await expect(service.createSchedule(normalized(null), false)).rejects.toBe(failure);
+      expect(sched().deleteScheduleEventByIdAsync).toHaveBeenCalledWith(7);
+      expect(lists[0].map((x) => x.scheduleId)).toEqual([1]);
+    });
+
+    test('deleteSchedule confirms the schedule is gone', async () => {
+      const lists = fakeController({ recurring: [rawSchedule(3), rawSchedule(4)] });
+
+      await expect(service.deleteSchedule(3, false)).resolves.toBeUndefined();
+      expect(sched().deleteScheduleEventByIdAsync).toHaveBeenCalledWith(3);
+      expect(lists[0].map((x) => x.scheduleId)).toEqual([4]);
+    });
+
+    test('deleteSchedule reports a schedule the controller kept', async () => {
+      jest.spyOn(sched(), 'deleteScheduleEventByIdAsync').mockResolvedValue({ val: true });
+      const getSpy = jest.spyOn(sched(), 'getScheduleDataAsync').mockResolvedValue({ data: [rawSchedule(3)] });
+
+      await expect(service.deleteSchedule(3, false)).rejects.toThrow("The controller didn't delete the schedule. Try again.");
+      expect(getSpy).toHaveBeenCalledTimes(2);
+    });
+
+    test('schedulesChanged subscribers are notified until they unsubscribe', () => {
+      const callback = jest.fn();
+      service.subscribeSchedulesChanged(callback);
+
+      ScreenLogic.screenlogic.emit('scheduleChanged');
+      expect(callback).toHaveBeenCalledTimes(1);
+
+      service.unsubscribeSchedulesChanged(callback);
+      ScreenLogic.screenlogic.emit('scheduleChanged');
+      expect(callback).toHaveBeenCalledTimes(1);
+    });
+
+    test('schedulesChanged subscribers keep receiving updates after a reconnect', async () => {
+      const callback = jest.fn();
+      service.subscribeSchedulesChanged(callback);
+
+      ScreenLogic.screenlogic.removeAllListeners('scheduleChanged');
+      jest.spyOn(ScreenLogic.screenlogic, 'connectAsync').mockResolvedValue(true);
+      await service.connect();
+
+      ScreenLogic.screenlogic.emit('scheduleChanged');
+      expect(callback).toHaveBeenCalledTimes(1);
+      service.unsubscribeSchedulesChanged(callback);
+    });
+
+    test('a throwing schedulesChanged subscriber does not stop other listeners', () => {
+      const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const failing = jest.fn(() => {
+        throw new Error('boom');
+      });
+      const other = jest.fn();
+      service.subscribeSchedulesChanged(failing);
+      service.subscribeSchedulesChanged(other);
+      // Like the listener a pending schedule write registers.
+      const pendingWrite = jest.fn();
+      ScreenLogic.screenlogic.once('scheduleChanged', pendingWrite);
+
+      ScreenLogic.screenlogic.emit('scheduleChanged');
+      expect(other).toHaveBeenCalled();
+      expect(pendingWrite).toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalled();
+
+      service.unsubscribeSchedulesChanged(failing);
+      service.unsubscribeSchedulesChanged(other);
+    });
+  });
 });
