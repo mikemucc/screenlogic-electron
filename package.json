@@ -49,7 +49,8 @@
       "preload.js",
       "index.html",
       "out/**/*",
-      "src/screenlogic-service.js"
+      "src/screenlogic-service.js",
+      "src/schedules.js"
     ],
     "directories": {
       "buildResources": "build",
