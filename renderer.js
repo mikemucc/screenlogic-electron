@@ -18,6 +18,7 @@ const {
   mergeBodiesUpdate,
   lightStateAfterCommand,
 } = require('./src/renderer-state');
+const { SchedulesPane } = require('./src/schedules-pane');
 
 const POLL_INTERVAL_MS = 10000;
 const CLEANER_STANDBY_POLL_MS = 30000;
@@ -310,6 +311,9 @@ const App = () => {
   const [controllerName, setControllerName] = useState("");
   const [controllerIP, setControllerIP] = useState("");
   const [pump, setPump] = useState(null);
+  const [schedulesOpen, setSchedulesOpen] = useState(false);
+  const schedulesBtnRef = useRef(null);
+  const closeSchedules = useCallback(() => setSchedulesOpen(false), []);
 
   const configRef = useRef(null);
   const controllerConfigRef = useRef(null);
@@ -792,12 +796,14 @@ const App = () => {
     );
   }
 
+  // While the schedules pane is open, the dashboard behind it is inert: Tab
+  // stays in the pane and nothing behind it can be clicked or focused.
   return e(
     "div",
     { className: "app-shell" },
     e(
       "div",
-      { className: "header" },
+      { className: "header", inert: schedulesOpen },
       e(
         "div",
         { className: "header-brand" },
@@ -865,12 +871,28 @@ const App = () => {
           { className: "header-stat" },
           e("span", { className: "header-stat-value" }, outsideTemp != null ? `${Math.round(outsideTemp)}\u00B0F` : "--\u00B0F"),
           e("span", { className: "header-stat-label" }, "Outside")
+        ),
+        e("div", { className: "header-divider" }),
+        e("button",
+          {
+            className: `header-schedules-btn${schedulesOpen ? " active" : ""}`,
+            ref: schedulesBtnRef,
+            onClick: () => setSchedulesOpen((v) => !v),
+            "aria-label": "Schedules",
+            "aria-pressed": schedulesOpen ? "true" : "false",
+            title: "Schedules",
+          },
+          e("svg",
+            { viewBox: "0 0 24 24", width: "22", height: "22", "aria-hidden": "true" },
+            e("rect", { x: "3.5", y: "5", width: "17", height: "15.5", rx: "2.5", fill: "none", stroke: "currentColor", strokeWidth: "1.8" }),
+            e("path", { d: "M3.5 10h17M8 3v4M16 3v4", fill: "none", stroke: "currentColor", strokeWidth: "1.8", strokeLinecap: "round" })
+          )
         )
       )
     ),
     e(
       "div",
-      { className: "bodies-grid" },
+      { className: "bodies-grid", inert: schedulesOpen },
       bodies.map((body) =>
         e(BodyCard, {
           key: body.index,
@@ -884,7 +906,7 @@ const App = () => {
       )
     ),
     (lights && lights.length > 0) || (features && features.length > 0) ?
-      e("div", { className: "lights-features-row" },
+      e("div", { className: "lights-features-row", inert: schedulesOpen },
         lights && lights.length > 0 &&
           e(LightsCard, {
             lights,
@@ -905,7 +927,15 @@ const App = () => {
             )
           )
       ) :
-      null
+      null,
+    e(SchedulesPane, {
+      open: schedulesOpen,
+      onClose: closeSchedules,
+      openerRef: schedulesBtnRef,
+      circuitArray: controllerConfigRef.current?.circuitArray ?? configRef.current?.circuitArray,
+      heatModes: bodies[0]?.heatModes ?? [],
+      setPoints: [bodies[0]?.setPoint, bodies[1]?.setPoint],
+    })
   );
 };
 

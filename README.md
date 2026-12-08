@@ -26,6 +26,11 @@ npm test                   # run tests
   finds local controllers on macOS.
 - `renderer.js` is the React UI. The page has no Node access; it reaches the
   controller only through `window.screenlogic`.
+- `src/schedules-pane.js` is the Schedules overlay (the calendar icon in the
+  header): list, edit, create, and delete the controller's recurring and
+  run-once schedules. `src/schedules.js` holds the schedule format and draft
+  helpers it shares with the service. Schedule requests run one at a time,
+  and every write is checked by reading it back from the controller.
 
 On macOS, use `npm run start:mac` or `npm run dev:mac` instead of launching
 Electron directly from a terminal. macOS only grants Local Network access

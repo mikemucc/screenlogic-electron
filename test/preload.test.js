@@ -10,6 +10,12 @@ const mockService = {
   shutdown: jest.fn(),
   subscribeEquipmentState: jest.fn(),
   unsubscribeEquipmentState: jest.fn(),
+  listSchedules: jest.fn(),
+  saveSchedule: jest.fn(),
+  createSchedule: jest.fn(),
+  deleteSchedule: jest.fn(),
+  subscribeSchedulesChanged: jest.fn(),
+  unsubscribeSchedulesChanged: jest.fn(),
 };
 
 const mockElectron = {
@@ -35,6 +41,11 @@ const EXPECTED_API = [
   'setHeatMode',
   'sendLightCommand',
   'onEquipmentStateUpdate',
+  'listSchedules',
+  'saveSchedule',
+  'createSchedule',
+  'deleteSchedule',
+  'onSchedulesChanged',
 ];
 
 describe('preload bridge', () => {
@@ -90,6 +101,30 @@ describe('preload bridge', () => {
 
     await screenlogic.setCircuitState(5, 1, 0, 'extra');
     expect(mockService.setCircuitState).toHaveBeenCalledWith(5, 1, 0);
+
+    const schedule = { id: 3, runOnce: false };
+    await screenlogic.listSchedules('extra');
+    expect(mockService.listSchedules).toHaveBeenCalledWith();
+    await screenlogic.saveSchedule(schedule, true, 'extra');
+    expect(mockService.saveSchedule).toHaveBeenCalledWith(schedule, true);
+    await screenlogic.createSchedule(schedule, false, 'extra');
+    expect(mockService.createSchedule).toHaveBeenCalledWith(schedule, false);
+    await screenlogic.deleteSchedule(3, true, 'extra');
+    expect(mockService.deleteSchedule).toHaveBeenCalledWith(3, true);
+  });
+
+  test('subscribes and unsubscribes schedule change updates', () => {
+    const callback = jest.fn();
+    const unsubscribe = screenlogic.onSchedulesChanged(callback);
+
+    expect(mockService.subscribeSchedulesChanged).toHaveBeenCalledWith(expect.any(Function));
+
+    const listener = mockService.subscribeSchedulesChanged.mock.calls[0][0];
+    listener();
+    expect(callback).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    expect(mockService.unsubscribeSchedulesChanged).toHaveBeenCalledWith(listener);
   });
 
   test('subscribes and unsubscribes equipment state updates', () => {

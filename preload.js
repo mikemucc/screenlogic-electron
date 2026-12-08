@@ -27,6 +27,15 @@ contextBridge.exposeInMainWorld('screenlogic', {
     service.subscribeEquipmentState(listener);
     return () => service.unsubscribeEquipmentState(listener);
   },
+  listSchedules: () => service.listSchedules(),
+  saveSchedule: (schedule, isBody) => service.saveSchedule(schedule, isBody),
+  createSchedule: (schedule, isBody) => service.createSchedule(schedule, isBody),
+  deleteSchedule: (id, runOnce) => service.deleteSchedule(id, runOnce),
+  onSchedulesChanged: (callback) => {
+    const listener = () => callback();
+    service.subscribeSchedulesChanged(listener);
+    return () => service.unsubscribeSchedulesChanged(listener);
+  },
 });
 
 // main.js asks for this before the window closes; it waits for the reply (up
