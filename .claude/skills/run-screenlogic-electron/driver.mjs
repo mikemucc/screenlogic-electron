@@ -25,10 +25,20 @@ const SHOT_DIR = process.env.SCREENSHOT_DIR || path.join(WORK_DIR, 'shots');
 const PORT = Number(process.env.SCREENLOGIC_CDP_PORT || 9222);
 // Discovery alone takes 5 s; connecting and loading adds a few more.
 const CONNECT_TIMEOUT_MS = 30000;
-// Clicks inside these act on real pool equipment.
-const EQUIPMENT_CONTROLS = '.body-card, .header-standby-wrapper';
-// window.screenlogic functions that change equipment state.
-const MUTATING_API = new Set(['setCircuitState', 'cancelDelay', 'setSetPoint', 'setHeatMode', 'sendLightCommand']);
+// Clicks inside these act on real pool equipment or change the controller's
+// schedules (the schedule editor's Save and its delete confirmation).
+const EQUIPMENT_CONTROLS = '.body-card, .header-standby-wrapper, .schedule-save, .schedule-delete-confirm';
+// window.screenlogic functions that change equipment state or schedules.
+const MUTATING_API = new Set([
+  'setCircuitState',
+  'cancelDelay',
+  'setSetPoint',
+  'setHeatMode',
+  'sendLightCommand',
+  'saveSchedule',
+  'createSchedule',
+  'deleteSchedule',
+]);
 const CONFIRM_HINT = 'This acts on the real pool equipment. Ask the user first, then repeat the command with --confirm.';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

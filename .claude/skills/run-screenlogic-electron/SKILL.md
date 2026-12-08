@@ -14,9 +14,10 @@ All paths are relative to the repo root. Verified on macOS (arm64) against a
 real controller. The driver refuses to run on other platforms.
 
 **The app controls real pool equipment.** Every switch, button, and slider on
-the dashboard sends commands to the controller. Read freely. Ask the user
-before anything that changes equipment; the driver refuses those without
-`--confirm`.
+the dashboard sends commands to the controller, and saving or deleting in
+the Schedules pane changes the controller's schedules. Read freely. Ask the
+user before anything that changes equipment or schedules; the driver refuses
+those without `--confirm`.
 
 ## Setup
 
@@ -56,8 +57,8 @@ Screenshots and logs go to `$TMPDIR/screenlogic-driver/` (screenshots in
 | `ss [name]` | screenshot of the window |
 | `text [css]` / `wait <css> [ms]` | read an element's text / wait for one |
 | `eval <js>` | evaluate in the page and print JSON; promises are awaited |
-| `api <fn> [json…] [--confirm]` | call `window.screenlogic.<fn>(…)`; `setCircuitState`, `setSetPoint`, `setHeatMode`, `sendLightCommand`, `cancelDelay` need `--confirm` |
-| `click <css> [--confirm]` / `click-text <text> [--confirm]` | DOM click; anything inside `.body-card` or the cleaner menu needs `--confirm` |
+| `api <fn> [json…] [--confirm]` | call `window.screenlogic.<fn>(…)`; `setCircuitState`, `setSetPoint`, `setHeatMode`, `sendLightCommand`, `cancelDelay`, `saveSchedule`, `createSchedule`, `deleteSchedule` need `--confirm`; `listSchedules` is read-only |
+| `click <css> [--confirm]` / `click-text <text> [--confirm]` | DOM click; anything inside `.body-card` or the cleaner menu, and the schedule editor's Save and Delete confirmation, need `--confirm`. Opening the Schedules pane (`.header-schedules-btn`) and editing a draft are safe |
 | `logs [n]` | tail the app's stdout/stderr |
 | `windows` | list the app's pages |
 | `quit` | close the window like a user and wait for the app to exit |
