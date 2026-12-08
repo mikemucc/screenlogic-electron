@@ -4,9 +4,13 @@ const os = require('os');
 const ScreenLogic = require('node-screenlogic');
 const { FindUnits, RemoteLogin, screenlogic } = ScreenLogic;
 
+const SHUTDOWN_TIMEOUT_MS = 1500;
+
 let currentFinder = null;
 let currentRemoteLogin = null;
-let currentServer = null;
+let clientRegistered = false;
+const closedFinders = new WeakSet();
+const equipmentStateListeners = new Set();
 
 function getBroadcastAddresses(interfaces = os.networkInterfaces()) {
   const addresses = new Set();
@@ -24,6 +28,19 @@ function getBroadcastAddresses(interfaces = os.networkInterfaces()) {
     }
   }
   return [...addresses];
+}
+
+// Close a finder exactly once. A search closes its own finder when it ends,
+// and closeFinder() can close it earlier, so both paths go through here.
+function stopFinder(finder) {
+  if (currentFinder === finder) {
+    currentFinder = null;
+  }
+  if (closedFinders.has(finder)) {
+    return;
+  }
+  closedFinders.add(finder);
+  finder.close();
 }
 
 async function findLocalUnits(searchTimeMs = 5000) {
@@ -47,10 +64,7 @@ async function findLocalUnits(searchTimeMs = 5000) {
   try {
     return await finder.searchAsync(searchTimeMs);
   } finally {
-    if (currentFinder) {
-      currentFinder.close();
-      currentFinder = null;
-    }
+    stopFinder(finder);
   }
 }
 
@@ -58,8 +72,7 @@ async function closeFinder() {
   if (!currentFinder) {
     return false;
   }
-  currentFinder.close();
-  currentFinder = null;
+  stopFinder(currentFinder);
   return true;
 }
 
@@ -81,40 +94,75 @@ async function closeRemoteLogin() {
   return true;
 }
 
-function initWithUnit(server) {
+// Both init functions close any existing connection first: node-screenlogic's
+// connectAsync() opens a new socket without closing the previous one, so
+// reconnecting (e.g. Retry) would otherwise leak a socket and a registered
+// client on the controller.
+async function initWithUnit(server) {
   if (!server || typeof server.address !== 'string' || !server.address) {
     throw new Error('A valid local unit is required to initialize the connection');
   }
 
+  await close();
   screenlogic.initUnit(server);
-  currentServer = server;
   return true;
 }
 
-function initConnection(systemName, address, port, password = '', senderId = 0) {
+async function initConnection(systemName, address, port, password = '', senderId = 0) {
   if (!systemName || !address || !port) {
     throw new Error('systemName, address, and port are required');
   }
 
+  await close();
   screenlogic.init(systemName, address, port, password, senderId);
-  currentServer = { systemName, address, port, password, senderId };
   return true;
 }
 
 async function connect() {
+  // closeAsync() removes every listener on the unit, so attach again for each
+  // connection or subscribers stop receiving updates after a reconnect.
+  attachEquipmentStateDispatcher();
   return screenlogic.connectAsync();
 }
 
 async function close() {
+  clientRegistered = false;
   return screenlogic.closeAsync();
 }
 
 async function addClient(clientId, senderId) {
-  return screenlogic.addClientAsync(clientId, senderId);
+  const result = await screenlogic.addClientAsync(clientId, senderId);
+  clientRegistered = true;
+  return result;
 }
 
 async function removeClient(clientId, senderId) {
-  return screenlogic.removeClientAsync(clientId, senderId);
+  const result = await screenlogic.removeClientAsync(clientId, senderId);
+  clientRegistered = false;
+  return result;
+}
+
+async function disconnect() {
+  if (clientRegistered) {
+    await removeClient().catch(() => {});
+  }
+  await close();
+}
+
+// Called when the window closes. Unregisters from controller push updates and
+// closes the socket, so the controller does not keep a stale client until it
+// times out. Bounded, so an unreachable controller cannot block quitting.
+async function shutdown(timeoutMs = SHUTDOWN_TIMEOUT_MS) {
+  await closeFinder();
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  try {
+    await Promise.race([disconnect(), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function getVersion(senderId) {
@@ -261,12 +309,33 @@ async function setIntellichlorIsActive(isActive, senderId) {
   return screenlogic.chlor.setIntellichlorIsActiveAsync(isActive, senderId);
 }
 
+// node-screenlogic emits 'equipmentState' both for controller push updates and
+// for replies to getEquipmentState(), so subscribers see every state fetch.
+function dispatchEquipmentState(state) {
+  for (const listener of equipmentStateListeners) {
+    try {
+      listener(state);
+    } catch (err) {
+      // A throwing subscriber must not abort the emit: the pending
+      // getEquipmentState() call waits on a later listener of the same event.
+      console.error('equipmentState listener failed:', err);
+    }
+  }
+}
+
+function attachEquipmentStateDispatcher() {
+  if (!screenlogic.listeners('equipmentState').includes(dispatchEquipmentState)) {
+    screenlogic.on('equipmentState', dispatchEquipmentState);
+  }
+}
+
 function subscribeEquipmentState(callback) {
-  screenlogic.on('equipmentState', callback);
+  equipmentStateListeners.add(callback);
+  attachEquipmentStateDispatcher();
 }
 
 function unsubscribeEquipmentState(callback) {
-  screenlogic.removeListener('equipmentState', callback);
+  equipmentStateListeners.delete(callback);
 }
 
 module.exports = {
@@ -279,6 +348,7 @@ module.exports = {
   initConnection,
   connect,
   close,
+  shutdown,
   addClient,
   removeClient,
   getVersion,

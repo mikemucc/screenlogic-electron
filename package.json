@@ -15,38 +15,41 @@
   "type": "commonjs",
   "main": "main.js",
   "scripts": {
-    "start": "electron .",
-    "start:mac": "open -n ./node_modules/electron/dist/Electron.app --args \"$PWD\"",
-    "dev": "NODE_ENV=development electron .",
-    "dev:mac": "open -n --env NODE_ENV=development ./node_modules/electron/dist/Electron.app --args \"$PWD\"",
-    "test": "jest --runInBand && node -e \"require('child_process').execSync('node --check renderer.js && node --check main.js && node --check preload.js && node --check scripts/generate-preload.js', {stdio:'inherit'})\"",
-    "generate-preload": "node scripts/generate-preload.js",
-    "package": "electron-builder",
-    "package:mac": "electron-builder --mac --publish never",
-    "package:win": "electron-builder --win --publish never",
-    "package:linux": "electron-builder --linux --publish never",
+    "build:renderer": "node scripts/build-renderer.js",
+    "start": "npm run build:renderer && electron .",
+    "start:mac": "npm run build:renderer && node -e \"require('electron')\" && open -n ./node_modules/electron/dist/Electron.app --args \"$PWD\"",
+    "dev": "node scripts/build-renderer.js --dev && NODE_ENV=development electron .",
+    "dev:mac": "node scripts/build-renderer.js --dev && node -e \"require('electron')\" && open -n --env NODE_ENV=development ./node_modules/electron/dist/Electron.app --args \"$PWD\"",
+    "test": "jest --runInBand",
+    "package": "npm run build:renderer && electron-builder",
+    "package:mac": "npm run build:renderer && electron-builder --mac --publish never",
+    "package:win": "npm run build:renderer && electron-builder --win --publish never",
+    "package:linux": "npm run build:renderer && electron-builder --linux --publish never",
     "release": "node scripts/release.js"
   },
   "dependencies": {
-    "node-screenlogic": "^2.1.1",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "node-screenlogic": "^2.1.1"
   },
   "devDependencies": {
-    "electron": "^45.0.0",
+    "@electron/fuses": "^1.8.0",
+    "electron": "^45.6.1",
     "electron-builder": "^26.18.0",
-    "jest": "^30.5.2"
+    "esbuild": "^0.28.2",
+    "jest": "^30.5.2",
+    "playwright-core": "^1.65.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "build": {
     "appId": "com.screenlogic.electron",
     "productName": "ScreenLogic",
-    "afterPack": "build/codesign-adhoc.js",
+    "afterPack": "build/after-pack.js",
     "files": [
       "main.js",
       "preload.js",
-      "renderer.js",
       "index.html",
-      "src/**/*"
+      "out/**/*",
+      "src/screenlogic-service.js"
     ],
     "directories": {
       "buildResources": "build",
