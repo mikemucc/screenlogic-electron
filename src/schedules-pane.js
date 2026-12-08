@@ -26,7 +26,7 @@ function heatSummary(schedule, option, heatModes) {
   return `${mode.name}${setPoint}`;
 }
 
-function ScheduleRow({ schedule, option, heatModes, unsaved, onOpen }) {
+function ScheduleRow({ schedule, option, heatModes, onOpen }) {
   const heat = heatSummary(schedule, option, heatModes);
   return e(
     'button',
@@ -41,13 +41,12 @@ function ScheduleRow({ schedule, option, heatModes, unsaved, onOpen }) {
       'div',
       { className: 'schedule-row-sub' },
       e('span', null, S.daysLabel(schedule.dayMask)),
-      heat && e('span', null, heat),
-      unsaved && e('span', { className: 'schedule-unsaved-badge' }, '● Unsaved')
+      heat && e('span', null, heat)
     )
   );
 }
 
-function ScheduleList({ tab, onTab, lists, loading, error, onRetry, options, heatModes, unsavedId, onOpen, onNew }) {
+function ScheduleList({ tab, onTab, lists, loading, error, onRetry, options, heatModes, onOpen, onNew }) {
   const current = TABS.find((t) => t.key === tab);
   const schedules = lists ? S.sortByStart(lists[tab]) : [];
 
@@ -74,7 +73,6 @@ function ScheduleList({ tab, onTab, lists, loading, error, onRetry, options, hea
               schedule,
               option: options.find((o) => o.id === schedule.circuitId),
               heatModes,
-              unsaved: schedule.id === unsavedId,
               onOpen,
             })
           ),
@@ -106,16 +104,223 @@ function ScheduleList({ tab, onTab, lists, loading, error, onRetry, options, hea
   );
 }
 
+const DAY_LETTERS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+const DAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+function Field({ label, changed, children, className }) {
+  return e(
+    'div',
+    { className: `schedule-field${changed ? ' field-changed' : ''}${className ? ` ${className}` : ''}` },
+    e('span', { className: 'schedule-field-label' }, label),
+    children
+  );
+}
+
+function EditorActions({ editor, canSave, onSave, onCancel, onConfirm, onDelete, onDiscard }) {
+  const busy = !!editor.busy;
+  if (editor.confirm === 'delete') {
+    return e(
+      'div',
+      { className: 'schedule-editor-actions' },
+      e('span', { className: 'schedule-confirm-text' }, 'Delete this schedule?'),
+      e('button', { className: 'schedule-btn', onClick: () => onConfirm(null), disabled: busy }, 'Keep'),
+      e(
+        'button',
+        { className: 'schedule-btn danger-solid schedule-delete-confirm', onClick: onDelete, disabled: busy },
+        editor.busy === 'delete' ? 'Deleting…' : 'Delete'
+      )
+    );
+  }
+  if (editor.confirm === 'discard') {
+    return e(
+      'div',
+      { className: 'schedule-editor-actions' },
+      e('span', { className: 'schedule-confirm-text' }, 'Discard changes?'),
+      e('button', { className: 'schedule-btn', onClick: () => onConfirm(null) }, 'Keep editing'),
+      e('button', { className: 'schedule-btn danger-solid', onClick: onDiscard }, 'Discard')
+    );
+  }
+  return e(
+    'div',
+    { className: 'schedule-editor-actions' },
+    editor.id !== null &&
+      !editor.deleted &&
+      e('button', { className: 'schedule-btn danger schedule-delete', onClick: () => onConfirm('delete'), disabled: busy }, 'Delete…'),
+    e('span', { className: 'schedule-actions-spacer' }),
+    e('button', { className: 'schedule-btn', onClick: onCancel, disabled: busy }, 'Cancel'),
+    e(
+      'button',
+      { className: 'schedule-btn primary schedule-save', onClick: onSave, disabled: !canSave },
+      editor.busy === 'save' ? 'Saving…' : 'Save'
+    )
+  );
+}
+
+function ScheduleEditor({ editor, options, heatModes, onDraft, onConfirm, onSave, onDelete, onBack, onCancel, onClose }) {
+  const { draft, original } = editor;
+  const changed = S.changedFields(draft, original);
+  const errors = S.validate(draft);
+  const option = options.find((o) => o.id === draft.circuitId);
+  const isBody = !!option && option.bodyIndex !== null;
+  // A new schedule can be saved as it is; an existing one once it changed.
+  const canSave = (editor.id === null || changed.length > 0) && errors.length === 0 && !editor.deleted && !editor.busy;
+  const kind = editor.runOnce ? 'Run once' : 'Recurring';
+  const title =
+    editor.id === null
+      ? `New ${editor.runOnce ? 'run-once' : 'recurring'} schedule`
+      : `${option ? option.name : `Circuit ${draft.circuitId}`} · ${kind}`;
+  const set = (field) => (value) => onDraft({ [field]: value });
+
+  return e(
+    React.Fragment,
+    null,
+    e(
+      'div',
+      { className: 'schedules-pane-header' },
+      e('button', { className: 'schedules-icon-btn', onClick: onBack, disabled: !!editor.busy, 'aria-label': 'Back to schedules' }, '← Schedules'),
+      e('h2', { className: 'schedules-pane-title schedule-editor-title' }, title),
+      e('button', { className: 'schedules-icon-btn', onClick: onClose, 'aria-label': 'Close schedules', title: 'Close' }, '✕')
+    ),
+    e(
+      'div',
+      { className: 'schedule-editor-body' },
+      editor.deleted && e('p', { className: 'schedule-banner deleted', role: 'alert' }, 'This schedule was deleted on the controller.'),
+      !editor.deleted && changed.length > 0 && e('p', { className: 'schedule-banner unsaved' }, '● Unsaved changes'),
+      e(
+        Field,
+        { label: 'Circuit', changed: changed.includes('circuitId') },
+        e(
+          'select',
+          {
+            className: 'schedule-input',
+            value: draft.circuitId,
+            onChange: (evt) => set('circuitId')(Number(evt.target.value)),
+            'aria-label': 'Circuit',
+          },
+          options.map((o) => e('option', { key: o.id, value: o.id }, o.name))
+        )
+      ),
+      e(
+        'div',
+        { className: 'schedule-field-row' },
+        e(
+          Field,
+          { label: 'Start', changed: changed.includes('start') },
+          e('input', {
+            type: 'time',
+            className: 'schedule-input',
+            value: draft.start,
+            onChange: (evt) => set('start')(evt.target.value),
+            'aria-label': 'Start time',
+          })
+        ),
+        e(
+          Field,
+          { label: 'Stop', changed: changed.includes('stop') },
+          e('input', {
+            type: 'time',
+            className: 'schedule-input',
+            value: draft.stop,
+            onChange: (evt) => set('stop')(evt.target.value),
+            'aria-label': 'Stop time',
+          })
+        )
+      ),
+      e(
+        Field,
+        { label: 'Days', changed: changed.includes('dayMask') },
+        e(
+          'div',
+          { className: 'day-chips' },
+          DAY_LETTERS.map((letter, i) => {
+            const bit = 1 << i;
+            const on = (draft.dayMask & bit) !== 0;
+            return e(
+              'button',
+              {
+                key: DAY_NAMES[i],
+                className: 'day-chip',
+                'aria-pressed': on ? 'true' : 'false',
+                'aria-label': DAY_NAMES[i],
+                title: DAY_NAMES[i],
+                onClick: () => set('dayMask')(draft.dayMask ^ bit),
+              },
+              letter
+            );
+          })
+        )
+      ),
+      isBody &&
+        e(
+          Field,
+          { label: 'Heat mode', changed: changed.includes('heatCmd') },
+          e(
+            'select',
+            {
+              className: 'schedule-input',
+              value: draft.heatCmd,
+              onChange: (evt) => set('heatCmd')(Number(evt.target.value)),
+              'aria-label': 'Heat mode',
+            },
+            S.heatOptions(heatModes, draft.heatCmd).map((o) => e('option', { key: o.value, value: o.value }, o.name))
+          )
+        ),
+      isBody &&
+        e(
+          Field,
+          { label: 'Heat set point', changed: changed.includes('applySetPoint') || changed.includes('heatSetPoint') },
+          e(
+            'label',
+            { className: 'schedule-checkbox-row' },
+            e('input', {
+              type: 'checkbox',
+              checked: draft.applySetPoint,
+              onChange: (evt) => set('applySetPoint')(evt.target.checked),
+            }),
+            'Set heat set point to',
+            e('input', {
+              type: 'number',
+              className: 'schedule-input schedule-setpoint-input',
+              min: S.SET_POINT_MIN,
+              max: S.SET_POINT_MAX,
+              value: Number.isNaN(draft.heatSetPoint) ? '' : draft.heatSetPoint,
+              disabled: !draft.applySetPoint,
+              onChange: (evt) => set('heatSetPoint')(parseInt(evt.target.value, 10)),
+              'aria-label': 'Heat set point',
+            }),
+            '°F'
+          )
+        ),
+      errors.length > 0 && e('ul', { className: 'schedule-errors' }, errors.map((msg) => e('li', { key: msg }, msg))),
+      editor.error && e('p', { className: 'schedules-inline-error', role: 'alert' }, editor.error)
+    ),
+    e(EditorActions, {
+      editor,
+      canSave,
+      onSave: () => onSave(isBody),
+      onCancel,
+      onConfirm,
+      onDelete,
+      onDiscard: onCancel,
+    })
+  );
+}
+
 function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
   const [tab, setTab] = useState('recurring');
   const [lists, setLists] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
+  // The schedule being edited, or null for the list. id null: a new schedule.
+  // { id, runOnce, flags, original, draft, deleted, busy, error, confirm }
+  const [editor, setEditor] = useState(null);
   const mountedRef = useRef(true);
   const openRef = useRef(open);
   const loadIdRef = useRef(0);
   const paneRef = useRef(null);
+  const editorRef = useRef(editor);
   openRef.current = open;
+  editorRef.current = editor;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -135,6 +340,11 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
       if (!current()) return;
       setLists(result);
       setError(null);
+      // Keep an open editor in step with the controller. Skipped while this
+      // editor's own save or delete runs: it finishes the editor itself.
+      setEditor((ed) =>
+        ed && ed.id !== null && !ed.busy ? { ...ed, ...S.rebaseEditor(ed, result[ed.runOnce ? 'runOnce' : 'recurring']) } : ed
+      );
     } catch (err) {
       if (!current()) return;
       setError(err.message || 'Could not load schedules.');
@@ -172,11 +382,66 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  const usedIds = useMemo(
-    () => (lists ? [...lists.recurring, ...lists.runOnce].map((s) => s.circuitId) : []),
-    [lists]
-  );
+  const editorCircuitId = editor ? editor.original.circuitId : null;
+  const usedIds = useMemo(() => {
+    const ids = lists ? [...lists.recurring, ...lists.runOnce].map((s) => s.circuitId) : [];
+    return editorCircuitId === null ? ids : [...ids, editorCircuitId];
+  }, [lists, editorCircuitId]);
   const options = useMemo(() => S.circuitOptions(circuitArray, usedIds), [circuitArray, usedIds]);
+
+  const openSchedule = useCallback((schedule) => {
+    const draft = S.draftFrom(schedule);
+    setEditor({ id: schedule.id, runOnce: schedule.runOnce, flags: schedule.flags, original: draft, draft, deleted: false, busy: false, error: null, confirm: null });
+  }, []);
+
+  const newSchedule = () => {
+    const runOnce = tab === 'runOnce';
+    const draft = S.defaultsForNew({ runOnce, options, today: new Date(), setPoints });
+    setEditor({ id: null, runOnce, flags: 0, original: draft, draft, deleted: false, busy: false, error: null, confirm: null });
+  };
+
+  const updateDraft = (changes) => setEditor((ed) => ({ ...ed, draft: { ...ed.draft, ...changes } }));
+  const setConfirm = (confirm) => setEditor((ed) => ({ ...ed, confirm }));
+  const closeEditor = () => setEditor(null);
+  const back = () => {
+    const ed = editorRef.current;
+    if (S.changedFields(ed.draft, ed.original).length > 0) {
+      setConfirm('discard');
+    } else {
+      closeEditor();
+    }
+  };
+
+  // Runs a save or delete. On success the editor closes and the list
+  // reloads; on failure the draft stays, with the error, for another try.
+  const runEditorAction = async (busy, action) => {
+    setEditor((ed) => ({ ...ed, busy, error: null, confirm: null }));
+    try {
+      await action();
+      if (!mountedRef.current) return;
+      setEditor(null);
+      load();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setEditor((ed) => ed && { ...ed, busy: false, error: err.message || 'Something went wrong. Try again.' });
+    }
+  };
+
+  const save = (isBody) => {
+    const ed = editorRef.current;
+    const schedule = S.scheduleFrom(ed.draft, ed);
+    runEditorAction('save', () =>
+      ed.id === null
+        ? window.screenlogic.createSchedule(schedule, isBody)
+        : window.screenlogic.saveSchedule(schedule, isBody)
+    );
+  };
+
+  const remove = () => {
+    const ed = editorRef.current;
+    runEditorAction('delete', () => window.screenlogic.deleteSchedule(ed.id, ed.runOnce));
+  };
+
 
   return e(
     React.Fragment,
@@ -192,25 +457,41 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
         tabIndex: -1,
         ref: paneRef,
       },
-      e(
-        'div',
-        { className: 'schedules-pane-header' },
-        e('h2', { className: 'schedules-pane-title' }, 'Schedules'),
-        e('button', { className: 'schedules-icon-btn', onClick: onClose, 'aria-label': 'Close schedules', title: 'Close' }, '✕')
-      ),
-      e(ScheduleList, {
-        tab,
-        onTab: setTab,
-        lists,
-        loading,
-        error,
-        onRetry: load,
-        options,
-        heatModes,
-        unsavedId: null,
-        onOpen: () => {},
-        onNew: () => {},
-      })
+      editor
+        ? e(ScheduleEditor, {
+            editor,
+            options,
+            heatModes,
+            onDraft: updateDraft,
+            onConfirm: setConfirm,
+            onSave: save,
+            onDelete: remove,
+            onBack: back,
+            onCancel: closeEditor,
+            onClose,
+          })
+        : e(
+            React.Fragment,
+            null,
+            e(
+              'div',
+              { className: 'schedules-pane-header' },
+              e('h2', { className: 'schedules-pane-title' }, 'Schedules'),
+              e('button', { className: 'schedules-icon-btn', onClick: onClose, 'aria-label': 'Close schedules', title: 'Close' }, '✕')
+            ),
+            e(ScheduleList, {
+              tab,
+              onTab: setTab,
+              lists,
+              loading,
+              error,
+              onRetry: load,
+              options,
+              heatModes,
+              onOpen: openSchedule,
+              onNew: newSchedule,
+            })
+          )
     )
   );
 }
