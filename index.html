@@ -1081,6 +1081,241 @@
       transform: scale(1.1);
     }
 
+    /* ── Schedules ── */
+    .header-schedules-btn {
+      background: none;
+      border: none;
+      cursor: pointer;
+      padding: 4px;
+      width: 34px;
+      height: 34px;
+      border-radius: 8px;
+      line-height: 0;
+      color: var(--text-secondary);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: background var(--transition-fast), color var(--transition-fast);
+    }
+
+    .header-schedules-btn:hover {
+      background: var(--accent-glow);
+      color: var(--text-primary);
+    }
+
+    .header-schedules-btn.active {
+      background: var(--accent-glow);
+      color: var(--accent);
+    }
+
+    .header-schedules-btn:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .schedules-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity var(--transition-med), visibility 0s linear 0.25s;
+      z-index: 300;
+    }
+
+    .schedules-backdrop.open {
+      opacity: 1;
+      visibility: visible;
+      transition: opacity var(--transition-med);
+    }
+
+    .schedules-pane {
+      position: fixed;
+      top: 0;
+      right: 0;
+      height: 100vh;
+      width: min(440px, 100vw);
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-secondary);
+      border-left: 1px solid var(--border);
+      box-shadow: -8px 0 32px rgba(0, 0, 0, 0.4);
+      transform: translateX(100%);
+      visibility: hidden;
+      transition: transform var(--transition-med), visibility 0s linear 0.25s;
+      z-index: 301;
+    }
+
+    .schedules-pane.open {
+      transform: none;
+      visibility: visible;
+      transition: transform var(--transition-med);
+    }
+
+    .schedules-pane:focus {
+      outline: none;
+    }
+
+    .schedules-pane button,
+    .schedules-pane input,
+    .schedules-pane select {
+      font: inherit;
+    }
+
+    .schedules-pane-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 18px 20px 12px;
+    }
+
+    .schedules-pane-title {
+      font-size: 1.15rem;
+      font-weight: 700;
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .schedules-icon-btn {
+      background: none;
+      border: none;
+      color: var(--text-secondary);
+      cursor: pointer;
+      padding: 6px 10px;
+      border-radius: var(--radius-sm);
+      font-size: 0.95rem;
+      transition: background var(--transition-fast), color var(--transition-fast);
+    }
+
+    .schedules-icon-btn:hover {
+      background: var(--bg-card-hover);
+      color: var(--text-primary);
+    }
+
+    .schedules-tabs {
+      display: flex;
+      gap: 6px;
+      padding: 0 20px 12px;
+    }
+
+    /* Matches .heat-mode-btn and its active state. */
+    .schedules-tab {
+      flex: 1;
+      padding: 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border);
+      background: rgba(0, 0, 0, 0.2);
+      color: var(--text-secondary);
+      font-weight: 500;
+      font-size: 0.85rem;
+      cursor: pointer;
+      transition: all var(--transition-fast);
+    }
+
+    .schedules-tab[aria-selected="true"] {
+      background: rgba(0, 180, 216, 0.12);
+      border-color: var(--accent);
+      color: var(--accent);
+      font-weight: 600;
+      box-shadow: 0 0 12px var(--accent-glow);
+    }
+
+    .schedules-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 0 20px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .schedule-row {
+      width: 100%;
+      text-align: left;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 12px 14px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      color: var(--text-primary);
+      cursor: pointer;
+      transition: background var(--transition-fast), border-color var(--transition-fast);
+    }
+
+    .schedule-row:hover {
+      background: var(--bg-card-hover);
+      border-color: var(--border-active);
+    }
+
+    .schedule-row-main,
+    .schedule-row-sub {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+    }
+
+    .schedule-row-circuit,
+    .schedule-row-range {
+      font-weight: 600;
+    }
+
+    .schedule-row-range {
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .schedule-row-sub {
+      font-size: 0.8rem;
+      color: var(--text-secondary);
+    }
+
+    .schedule-unsaved-badge {
+      color: var(--orange);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .schedules-status {
+      color: var(--text-secondary);
+      text-align: center;
+      padding: 24px 8px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .schedules-inline-error {
+      color: var(--red);
+      font-size: 0.85rem;
+      padding: 8px 12px;
+      background: var(--red-glow);
+      border-radius: var(--radius-sm);
+    }
+
+    .schedules-new-btn {
+      margin-top: 4px;
+      padding: 10px;
+      border-radius: var(--radius-md);
+      border: 1px dashed var(--border-active);
+      background: none;
+      color: var(--accent);
+      font-weight: 600;
+      cursor: pointer;
+      transition: background var(--transition-fast);
+    }
+
+    .schedules-new-btn:hover {
+      background: var(--accent-glow);
+    }
+
     /* ── Responsive ── */
     @media (max-width: 768px) {
       #root { padding: 16px; }
