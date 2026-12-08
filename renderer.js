@@ -1,12 +1,31 @@
 "use strict";
 
+// Bundled by scripts/build-renderer.js into out/renderer.js, which index.html
+// loads. The page has no Node access: it talks to the controller only through
+// window.screenlogic, which preload.js exposes.
 const React = require('react');
 const { useEffect, useState, useRef, useCallback } = React;
 const e = React.createElement;
 const ReactDOM = require('react-dom/client');
+const {
+  getHeatModes,
+  normalizeHeatMode,
+  isBodyHeating,
+  indexCircuits,
+  mapStable,
+  patch,
+  applyCircuitStates,
+  mergeBodiesUpdate,
+  lightStateAfterCommand,
+} = require('./src/renderer-state');
 
 const POLL_INTERVAL_MS = 10000;
 const CLEANER_STANDBY_POLL_MS = 30000;
+// Send a set point change only once input has paused this long, instead of
+// one controller command per slider step or button press.
+const SETPOINT_COMMIT_DELAY_MS = 400;
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function CircuitToggle({ circuit, onToggle, bodyIndex, isDisabled, isPending }) {
   return e(
@@ -144,6 +163,25 @@ function BodyCard({ body, onCircuitToggle, onHeaterChange, onHeatModeChange, onB
   const { index, name, temp, setPoint, circuits, isHeating, heatMode, heatModes, isOn, pending } = body;
   const icon = name.includes("Pool") ? "\u{1F3CA}" : "\u{2668}";
 
+  // While the user drags the slider or taps +/-, show their value locally and
+  // send only the value they settle on.
+  const [draftSetPoint, setDraftSetPoint] = useState(null);
+  const commitTimerRef = useRef(null);
+  useEffect(() => () => clearTimeout(commitTimerRef.current), []);
+  const shownSetPoint = draftSetPoint ?? (setPoint || 80);
+
+  const changeSetPoint = (value) => {
+    setDraftSetPoint(value);
+    clearTimeout(commitTimerRef.current);
+    commitTimerRef.current = setTimeout(() => {
+      // Keep showing the draft until the controller has the new value, then
+      // fall back to the set point it reports.
+      Promise.resolve(onHeaterChange(index, value)).finally(() => {
+        setDraftSetPoint((current) => (current === value ? null : current));
+      });
+    }, SETPOINT_COMMIT_DELAY_MS);
+  };
+
   return e(
     "div",
     { className: `body-card${isHeating ? " heating" : ""}${isOn ? " is-on" : ""}` },
@@ -203,18 +241,18 @@ circuits && circuits.length > 0 &&
           "button",
           {
             className: "temp-btn",
-            onClick: () => onHeaterChange(index, Math.max(40, (setPoint || 80) - 1)),
+            onClick: () => changeSetPoint(Math.max(40, shownSetPoint - 1)),
             "aria-label": "Decrease set point",
           },
           "\u2212"
         ),
-        e("span", { className: "temp-setpoint" }, Math.round(setPoint || 80), "\u00B0F"),
+        e("span", { className: "temp-setpoint" }, Math.round(shownSetPoint), "\u00B0F"),
         e("input", {
           type: "range",
           min: "40",
           max: "104",
-          value: setPoint || 80,
-          onChange: (evt) => onHeaterChange(index, parseInt(evt.target.value, 10)),
+          value: shownSetPoint,
+          onChange: (evt) => changeSetPoint(parseInt(evt.target.value, 10)),
           className: "temp-slider",
           "aria-label": "Set point temperature",
         }),
@@ -222,7 +260,7 @@ circuits && circuits.length > 0 &&
           "button",
           {
             className: "temp-btn",
-            onClick: () => onHeaterChange(index, Math.min(104, (setPoint || 80) + 1)),
+            onClick: () => changeSetPoint(Math.min(104, shownSetPoint + 1)),
             "aria-label": "Increase set point",
           },
           "+"
@@ -268,8 +306,6 @@ const App = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [debugInfo, setDebugInfo] = useState("");
-  const [config, setConfig] = useState(null);
-  const [connected, setConnected] = useState(false);
   const [freezeMode, setFreezeMode] = useState(0);
   const [controllerName, setControllerName] = useState("");
   const [controllerIP, setControllerIP] = useState("");
@@ -280,61 +316,8 @@ const App = () => {
   const bodiesRef = useRef([]);
   const featuresRef = useRef([]);
   const mountedRef = useRef(true);
-
-  const getHeatModes = useCallback((cfg, stateHeaterConfig) => {
-    const hcConfig = cfg && cfg.heaterConfig ? cfg.heaterConfig : null;
-    const hcState = stateHeaterConfig || null;
-    const hc = hcConfig || hcState || null;
-    if (!hc) {
-      return [{ value: 0, name: "Off" }];
-    }
-
-    console.log("HEATER DEBUG hcConfig:", hcConfig);
-    console.log("HEATER DEBUG hcState:", hcState);
-
-    const modes = [{ value: 0, name: "Off" }];
-
-    const hasSolar = !!(
-      (hcConfig && (hcConfig.body1SolarPresent || hcConfig.body2SolarPresent)) ||
-      (hcState && (hcState.body1SolarPresent || hcState.body2SolarPresent))
-    );
-    const hasSolarHeatPumpCfg = !!(hcConfig && hcConfig.solarHeatPumpPresent);
-    const hasSolarHeatPumpState = !!(hcState && (hcState.solarHeatPumpPresent || hcState.body1HeatPumpPresent || hcState.body2HeatPumpPresent));
-    const hasHeatPump = !!(
-      (hcConfig && (hcConfig.solarHeatPumpPresent || hcConfig.body1HeatPumpPresent || hcConfig.body2HeatPumpPresent || hcConfig.thermaFloPresent || hcConfig.thermaFloCoolPresent)) ||
-      (hcState && (hcState.solarHeatPumpPresent || hcState.body1HeatPumpPresent || hcState.body2HeatPumpPresent || hcState.thermaFloPresent || hcState.thermaFloCoolPresent))
-    );
-    const forceHeatPump = hasHeatPump || hasSolarHeatPumpCfg || hasSolarHeatPumpState;
-    console.log("HEATER DEBUG flags:", { hasSolar, hasSolarHeatPumpCfg, hasSolarHeatPumpState, hasHeatPump });
-
-    if (forceHeatPump) {
-      if (hasSolar || hasSolarHeatPumpCfg || hasSolarHeatPumpState) {
-        if (!modes.find((m) => m.value === 1)) modes.push({ value: 1, name: "Solar" });
-      }
-      if (hasSolarHeatPumpCfg || hasSolarHeatPumpState) {
-        if (!modes.find((m) => m.value === 2)) modes.push({ value: 2, name: "Solar Preferred" });
-      }
-      if (!modes.find((m) => m.value === 3)) modes.push({ value: 3, name: "Heater" });
-    } else if (hasSolar) {
-      if (!modes.find((m) => m.value === 1)) modes.push({ value: 1, name: "Solar" });
-    } else {
-      // If heater config exists but no explicit flags match, still allow Heater as fallback
-      if (!modes.find((m) => m.value === 3)) modes.push({ value: 3, name: "Heater" });
-    }
-
-    if (modes.length === 1) {
-      return [{ value: 0, name: "Off" }];
-    }
-    const seen = new Set();
-    const unique = [];
-    for (const m of modes) {
-      if (!seen.has(m.value)) {
-        seen.add(m.value);
-        unique.push(m);
-      }
-    }
-    return unique;
-  }, []);
+  // True once the controller accepted addClient and pushes state changes to us.
+  const pushUpdatesRef = useRef(false);
 
   const loadEquipmentData = useCallback(async (cfg) => {
     try {
@@ -346,22 +329,13 @@ const App = () => {
 
       const heatModes = getHeatModes(cfg, state.heaterConfig);
 
-      const equipConfig = configRef.current;
-      const controllerConfig = controllerConfigRef.current;
+      const circuitConfig = controllerConfigRef.current?.circuitArray ?? configRef.current?.circuitArray;
       const circuitInterfaceMap = {};
       const circuitFunctionMap = {};
       const circuitNameFromConfig = {};
 
-      if (controllerConfig && Array.isArray(controllerConfig.circuitArray)) {
-        controllerConfig.circuitArray.forEach((c) => {
-          if (c.circuitId !== undefined) {
-            if (c.interface !== undefined) circuitInterfaceMap[c.circuitId] = c.interface;
-            if (c.function !== undefined) circuitFunctionMap[c.circuitId] = c.function;
-            if (c.name) circuitNameFromConfig[c.circuitId] = c.name;
-          }
-        });
-      } else if (equipConfig && Array.isArray(equipConfig.circuitArray)) {
-        equipConfig.circuitArray.forEach((c) => {
+      if (Array.isArray(circuitConfig)) {
+        circuitConfig.forEach((c) => {
           if (c.circuitId !== undefined) {
             if (c.interface !== undefined) circuitInterfaceMap[c.circuitId] = c.interface;
             if (c.function !== undefined) circuitFunctionMap[c.circuitId] = c.function;
@@ -371,19 +345,14 @@ const App = () => {
       }
 
       const bodiesData = state.bodies.map((body, idx) => {
-        const validHeatModes = heatModes.map((m) => m.value);
-        let hm = body.heatMode || 0;
-        if (hm !== 0 && !validHeatModes.includes(hm)) {
-          hm = 0;
-        }
-        const isHeating = hm > 0 && (body.setPoint || 80) > (body.currentTemp || 0);
+        const hm = normalizeHeatMode(body.heatMode, heatModes);
         return {
           index: idx,
           name: idx === 0 ? "Pool" : "Spa",
           temp: body.currentTemp || 0,
           setPoint: body.setPoint || 80,
           heatMode: hm,
-          isHeating,
+          isHeating: isBodyHeating(hm, body.setPoint, body.currentTemp),
           isOn: idx === 0,
           pending: false,
           heatModes,
@@ -462,7 +431,7 @@ const App = () => {
       setError(err.message || "Failed to load equipment data");
       setLoading(false);
     }
-  }, [getHeatModes]);
+  }, []);
 
   const loadPumpStatus = useCallback(async () => {
     if (!mountedRef.current) return;
@@ -472,10 +441,12 @@ const App = () => {
       const status = await window.screenlogic.getPumpStatus(1, 0);
       if (!mountedRef.current) return;
       const running = status.pumpRPMs > 0;
-      setPump({
-        ...status,
-        pumpGPMs: running ? status.pumpGPMs : 0,
-      });
+      const next = { ...status, pumpGPMs: running ? status.pumpGPMs : 0 };
+      // Keep the same object when the displayed numbers did not change, so
+      // the poll does not re-render the app every time.
+      setPump((prev) =>
+        prev && prev.pumpRPMs === next.pumpRPMs && prev.pumpGPMs === next.pumpGPMs ? prev : next
+      );
     } catch (err) {
       console.error("Error loading pump status:", err);
     }
@@ -492,7 +463,8 @@ const App = () => {
   const initializeConnection = useCallback(async () => {
     setLoading(true);
     setError(null);
-    setDebugInfo("Discovering units\u2026");
+    setDebugInfo("Discovering units…");
+    pushUpdatesRef.current = false;
 
     try {
       const units = await window.screenlogic.discover(5000);
@@ -501,26 +473,26 @@ const App = () => {
         throw new Error("No ScreenLogic units found on the network");
       }
 
-      setDebugInfo(`Found ${units.length} unit(s). Connecting\u2026`);
+      setDebugInfo(`Found ${units.length} unit(s). Connecting…`);
 
       const unit = units[0];
       setControllerName(unit.gatewayName || "ScreenLogic");
       setControllerIP(`${unit.address}:${unit.port}`);
+      // initUnit closes any earlier connection (e.g. when retrying).
       await window.screenlogic.initUnit(unit);
       await window.screenlogic.connect();
-      setConnected(true);
 
       try {
         await window.screenlogic.addClient();
+        pushUpdatesRef.current = true;
       } catch (err) {
         console.warn("Could not register for controller updates:", err);
       }
 
-      setDebugInfo("Loading equipment data\u2026");
+      setDebugInfo("Loading equipment data…");
 
       const cfg = await window.screenlogic.getEquipmentConfiguration(0);
       configRef.current = cfg;
-      setConfig(cfg);
 
       try {
         const ctrlConfig = await window.screenlogic.getControllerConfig(0);
@@ -533,106 +505,80 @@ const App = () => {
       loadPumpStatus();
     } catch (err) {
       console.error("Connection error:", err);
-      setConnected(false);
       setError(err.message || "Failed to connect to ScreenLogic");
       setDebugInfo("");
       setLoading(false);
     }
   }, [loadEquipmentData, loadPumpStatus]);
 
+  // Depend on whether there is a pump, not on the pump object: each poll sets
+  // a new object, which would tear down and recreate the interval every time.
+  const hasPump = pump !== null;
   useEffect(() => {
-    if (!pump) return undefined;
-    const interval = setInterval(() => {
-      loadPumpStatus();
-    }, POLL_INTERVAL_MS);
+    if (!hasPump) return undefined;
+    const interval = setInterval(loadPumpStatus, POLL_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [pump, loadPumpStatus]);
+  }, [hasPump, loadPumpStatus]);
 
+  // Every equipment state the controller sends arrives here: push updates and
+  // the replies to getEquipmentState() calls alike. This is the one place
+  // that applies controller state to the UI.
   useEffect(() => {
-    mountedRef.current = true;
-    initializeConnection();
-
     const unsubscribe = window.screenlogic.onEquipmentStateUpdate?.((state) => {
       if (!state || !mountedRef.current) return;
       if (state.freezeMode !== undefined) setFreezeMode(state.freezeMode);
       if (state.airTemp !== undefined) setOutsideTemp(state.airTemp ?? null);
-      if (!state.bodies) return;
-
-      setBodies((prev) => {
-        if (!prev.length) return prev;
-        const heatModes = getHeatModes(configRef.current, state.heaterConfig);
-        const validHeatModes = heatModes.map((m) => m.value);
-        return prev.map((body, idx) => {
-          const serverBody = state.bodies[idx];
-          if (!serverBody) return body;
-          let hm = serverBody.heatMode || 0;
-          if (hm !== 0 && !validHeatModes.includes(hm)) {
-            hm = 0;
-          }
-          const isHeating = hm > 0 && (serverBody.setPoint || body.setPoint || 80) > (serverBody.currentTemp || body.temp || 0);
-          const circuitData = body.circuitData;
-          const isOn = circuitData
-            ? !!state.circuitArray?.find((c) => c.id === circuitData.id)?.state
-            : body.isOn;
-          return {
-            ...body,
-            temp: serverBody.currentTemp || body.temp,
-            setPoint: serverBody.setPoint || body.setPoint,
-            heatMode: hm,
-            isHeating,
-            isOn,
-            pending: false,
-            heatModes,
-          };
-        });
-      });
-
-      setLights((prev) => {
-        if (!prev.length) return prev;
-        return prev.map((light) => {
-          const sc = state.circuitArray?.find((c) => c.id === light.id);
-          return sc ? { ...light, state: !!sc.state, color: sc.colorSet } : light;
-        });
-      });
-
-      setFeatures((prev) => {
-        return prev.map((feat) => {
-          const sc = state.circuitArray?.find((c) => c.id === feat.id);
-          return sc ? { ...feat, state: !!sc.state } : feat;
-        });
-      });
-
       if (state.cleanerDelay !== undefined) {
         setCleanerStandby(state.cleanerDelay > 0);
         cleanerStandbyConfirmedRef.current = state.cleanerDelay > 0;
       }
+      if (!state.bodies) return;
 
-      setBodies((prev) => {
-        if (!prev.length || cleanerId == null) return prev;
-        const sc = state.circuitArray?.find((c) => c.id === cleanerId);
-        if (!sc) return prev;
-        return prev.map((b) => ({
-          ...b,
-          circuits: b.circuits.map((c) => c.id === cleanerId ? { ...c, state: !!sc.state } : c),
-        }));
-      });
+      const circuitsById = indexCircuits(state.circuitArray);
+      const heatModes = getHeatModes(configRef.current, state.heaterConfig);
+      setBodies((prev) => mergeBodiesUpdate(prev, state, circuitsById, heatModes));
+      setLights((prev) => applyCircuitStates(prev, circuitsById));
+      setFeatures((prev) => applyCircuitStates(prev, circuitsById));
     });
+    return () => unsubscribe?.();
+  }, []);
 
+  // Connect once on mount. Nothing else belongs in this effect's
+  // dependencies: when it re-runs, the app discovers and connects again.
+  useEffect(() => {
+    mountedRef.current = true;
+    initializeConnection();
     return () => {
       mountedRef.current = false;
-      unsubscribe?.();
     };
-  }, [initializeConnection, cleanerId]);
+  }, [initializeConnection]);
 
   useEffect(() => {
     if (!cleanerStandby || !cleanerStandbyConfirmedRef.current) return undefined;
-    const interval = setInterval(async () => {
-      const state = await window.screenlogic.getEquipmentState(0).catch(() => null);
-      if (!state || state.cleanerDelay === undefined) return;
-      setCleanerStandby(state.cleanerDelay > 0);
+    // The reply goes through the equipment state subscription, which updates
+    // the standby flag.
+    const interval = setInterval(() => {
+      window.screenlogic.getEquipmentState(0).catch(() => null);
     }, CLEANER_STANDBY_POLL_MS);
     return () => clearInterval(interval);
   }, [cleanerStandby]);
+
+  const setCircuitStateLocally = useCallback((circuitId, bodyIndex, state) => {
+    const update = (list) => mapStable(list, (c) => (c.id === circuitId ? patch(c, { state }) : c));
+    if (bodyIndex === -1) {
+      setFeatures(update);
+    } else {
+      setBodies((prev) =>
+        prev.map((b, idx) => (idx === bodyIndex ? patch(b, { circuits: update(b.circuits) }) : b))
+      );
+    }
+  }, []);
+
+  // Ask the controller for its state; the subscription applies the reply.
+  const refreshEquipmentState = useCallback(
+    () => window.screenlogic.getEquipmentState(0).catch(() => null),
+    []
+  );
 
   const handleCircuitToggle = useCallback(async (circuitId, bodyIndex) => {
     const currentFeatures = featuresRef.current;
@@ -644,48 +590,22 @@ const App = () => {
       if (!circuit) return;
 
       if (!circuit.state) {
-        setBodies((prev) =>
-          prev.map((b, idx) =>
-            idx === bodyIndex
-              ? { ...b, circuits: b.circuits.map((c) => c.id === circuitId ? { ...c, state: true } : c) }
-              : b
-          )
-        );
+        setCircuitStateLocally(circuitId, bodyIndex, true);
         setCleanerStandby(true);
         try {
           await window.screenlogic.setCircuitState(circuitId, 1, 0);
+          // The controller may take a moment to report the cleaner's start
+          // delay; poll briefly until it does.
           for (let attempt = 0; attempt < 3; attempt++) {
-            const state = await window.screenlogic.getEquipmentState(0).catch(() => null);
-            if (state) {
-              setCleanerStandby(!!state.cleanerDelay);
-              cleanerStandbyConfirmedRef.current = state.cleanerDelay > 0;
-              if (state.circuitArray) {
-                setBodies((prev) =>
-                  prev.map((b, idx) =>
-                    idx === bodyIndex
-                      ? { ...b, circuits: b.circuits.map((c) => {
-                          const sc = state.circuitArray.find((x) => x.id === c.id);
-                          return sc ? { ...c, state: !!sc.state, color: sc.colorSet } : c;
-                        }) }
-                      : b
-                  )
-                );
-              }
-              if (state.cleanerDelay > 0) break;
-            }
-            await new Promise((r) => setTimeout(r, 400));
+            const state = await refreshEquipmentState();
+            if (state && state.cleanerDelay > 0) break;
+            await delay(400);
           }
         } catch (err) {
           console.error("Error turning on cleaner:", err);
         }
       } else {
-        setBodies((prev) =>
-          prev.map((b, idx) =>
-            idx === bodyIndex
-              ? { ...b, circuits: b.circuits.map((c) => c.id === circuitId ? { ...c, state: false } : c) }
-              : b
-          )
-        );
+        setCircuitStateLocally(circuitId, bodyIndex, false);
         try {
           if (cleanerStandby) {
             await window.screenlogic.cancelDelay(0);
@@ -699,82 +619,23 @@ const App = () => {
       return;
     }
 
-    let newState = false;
-    if (bodyIndex === -1) {
-      const circuit = currentFeatures.find((c) => c.id === circuitId);
-      newState = circuit ? !circuit.state : false;
-      setFeatures((prev) =>
-        prev.map((c) => c.id === circuitId ? { ...c, state: newState } : c)
-      );
-    } else {
-      const body = currentBodies[bodyIndex];
-      const circuit = body && body.circuits.find((c) => c.id === circuitId);
-      newState = circuit ? !circuit.state : false;
-      setBodies((prev) =>
-        prev.map((b, idx) => {
-          if (idx !== bodyIndex) return b;
-          return {
-            ...b,
-            circuits: b.circuits.map((c) => c.id === circuitId ? { ...c, state: newState } : c),
-          };
-        })
-      );
-    }
+    const list = bodyIndex === -1 ? currentFeatures : currentBodies[bodyIndex]?.circuits;
+    const circuit = list && list.find((c) => c.id === circuitId);
+    const newState = circuit ? !circuit.state : false;
+    setCircuitStateLocally(circuitId, bodyIndex, newState);
 
     try {
       await window.screenlogic.setCircuitState(circuitId, newState, 0);
-
-      const state = await window.screenlogic.getEquipmentState(0);
-      if (!state || !state.circuitArray) return;
-
-      if (bodyIndex === -1) {
-        setFeatures((prev) =>
-          prev.map((c) => {
-            const serverCircuit = state.circuitArray.find((sc) => sc.id === c.id);
-            return serverCircuit ? { ...c, state: !!serverCircuit.state, color: serverCircuit.colorSet } : c;
-          })
-        );
-      } else {
-        setBodies((prev) =>
-          prev.map((body, idx) => {
-            if (idx !== bodyIndex) return body;
-            return {
-              ...body,
-              circuits: body.circuits.map((c) => {
-                const serverCircuit = state.circuitArray.find((sc) => sc.id === c.id);
-                return serverCircuit ? { ...c, state: !!serverCircuit.state, color: serverCircuit.colorSet } : c;
-              }),
-            };
-          })
-        );
+      // With push updates the controller reports the change (and anything it
+      // switched along with it) on its own.
+      if (!pushUpdatesRef.current) {
+        await refreshEquipmentState();
       }
     } catch (err) {
       console.error("Error toggling circuit:", err);
-      const state = await window.screenlogic.getEquipmentState(0).catch(() => null);
-      if (!state) return;
-      if (bodyIndex === -1) {
-        setFeatures((prev) =>
-          prev.map((c) => {
-            const serverCircuit = state.circuitArray.find((sc) => sc.id === c.id);
-            return serverCircuit ? { ...c, state: !!serverCircuit.state, color: serverCircuit.colorSet } : c;
-          })
-        );
-      } else {
-        setBodies((prev) =>
-          prev.map((body, idx) => {
-            if (idx !== bodyIndex) return body;
-            return {
-              ...body,
-              circuits: body.circuits.map((c) => {
-                const serverCircuit = state.circuitArray.find((sc) => sc.id === c.id);
-                return serverCircuit ? { ...c, state: !!serverCircuit.state, color: serverCircuit.colorSet } : c;
-              }),
-            };
-          })
-        );
-      }
+      await refreshEquipmentState();
     }
-  }, [cleanerId, cleanerStandby]);
+  }, [cleanerId, cleanerStandby, setCircuitStateLocally, refreshEquipmentState]);
 
   const handleHeaterChange = useCallback(async (bodyIndex, temp) => {
     try {
@@ -782,7 +643,7 @@ const App = () => {
       setBodies((prev) =>
         prev.map((body, idx) =>
           idx === bodyIndex
-            ? { ...body, setPoint: temp, isHeating: temp > body.temp && body.heatMode > 0 }
+            ? { ...body, setPoint: temp, isHeating: isBodyHeating(body.heatMode, temp, body.temp) }
             : body
         )
       );
@@ -797,7 +658,7 @@ const App = () => {
       setBodies((prev) =>
         prev.map((body, idx) =>
           idx === bodyIndex
-            ? { ...body, heatMode: mode, isHeating: mode > 0 && body.setPoint > body.temp }
+            ? { ...body, heatMode: mode, isHeating: isBodyHeating(mode, body.setPoint, body.temp) }
             : body
         )
       );
@@ -807,28 +668,18 @@ const App = () => {
   }, []);
 
   const handleLightCommand = useCallback(async (circuitId, command) => {
+    const updateLight = (changes) =>
+      setLights((prev) =>
+        prev.map((light) => (light.id === circuitId ? { ...light, ...changes(light) } : light))
+      );
+    updateLight((light) => ({ state: lightStateAfterCommand(light.state, command), pending: true }));
     try {
-      const newState = command === 1;
-      setLights((prev) =>
-        prev.map((light) =>
-          light.id === circuitId ? { ...light, state: newState, pending: true } : light
-        )
-      );
       await window.screenlogic.sendLightCommand(command, 0);
-      await new Promise((r) => setTimeout(r, 1200));
-      setLights((prev) =>
-        prev.map((light) =>
-          light.id === circuitId ? { ...light, pending: false } : light
-        )
-      );
+      await delay(1200);
     } catch (err) {
       console.error("Error sending light command:", err);
-      setLights((prev) =>
-        prev.map((light) =>
-          light.id === circuitId ? { ...light, pending: false } : light
-        )
-      );
     }
+    updateLight(() => ({ pending: false }));
   }, []);
 
   const handleBodyToggle = useCallback(async (bodyIndex, isOn) => {
@@ -848,7 +699,7 @@ const App = () => {
             console.warn(`Failed to turn off body ${bodyIndex}:`, e);
           }
         }
-        await new Promise((r) => setTimeout(r, 1000));
+        await delay(1000);
         setBodies((prev) =>
           prev.map((body, idx) =>
             idx === bodyIndex ? { ...body, pending: false } : body
@@ -881,7 +732,7 @@ const App = () => {
         return;
       }
 
-      await new Promise((r) => setTimeout(r, 1000));
+      await delay(1000);
 
       const otherIdx = bodyIndex === 0 ? 1 : 0;
       const otherBody = currentBodies[otherIdx];
@@ -925,7 +776,7 @@ const App = () => {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [showCleanerMenu]);
 
-    if (loading) {
+  if (loading) {
     return e("div", { className: "app-shell" }, e(LoadingView, { message: debugInfo }));
   }
 

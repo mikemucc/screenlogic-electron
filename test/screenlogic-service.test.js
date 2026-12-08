@@ -12,6 +12,27 @@ const dummyUnit = {
   gatewaySubtype: 1,
 };
 
+// Record FindUnits.close() calls while still closing the real socket, so a
+// second close of the same finder throws as it would in the app.
+function trackFinderCloses() {
+  const realClose = ScreenLogic.FindUnits.prototype.close;
+  const closed = [];
+  jest.spyOn(ScreenLogic.FindUnits.prototype, 'close').mockImplementation(function close() {
+    closed.push(this);
+    return realClose.call(this);
+  });
+  return closed;
+}
+
+// Make FindUnits.searchAsync() wait until the test resolves it.
+function controlSearches() {
+  const searches = [];
+  jest.spyOn(ScreenLogic.FindUnits.prototype, 'searchAsync').mockImplementation(function searchAsync() {
+    return new Promise((resolve) => searches.push({ finder: this, resolve }));
+  });
+  return searches;
+}
+
 describe('screenlogic service wrapper', () => {
   afterEach(async () => {
     jest.restoreAllMocks();
@@ -53,6 +74,36 @@ describe('screenlogic service wrapper', () => {
     expect(send.mock.calls[0].slice(0, 4)).toEqual([expect.any(Buffer), 0, 8, 1444]);
   });
 
+  test('overlapping discoveries each close their own finder', async () => {
+    const searches = controlSearches();
+    const closed = trackFinderCloses();
+
+    const first = service.findLocalUnits(1000);
+    const second = service.findLocalUnits(1000);
+    expect(searches).toHaveLength(2);
+
+    searches[0].resolve([]);
+    await first;
+    expect(closed).toEqual([searches[0].finder]);
+
+    searches[1].resolve([]);
+    await second;
+    expect(closed).toEqual([searches[0].finder, searches[1].finder]);
+  });
+
+  test('closeFinder during a search closes that finder exactly once', async () => {
+    const searches = controlSearches();
+    const closed = trackFinderCloses();
+
+    const search = service.findLocalUnits(1000);
+    await expect(service.closeFinder()).resolves.toBe(true);
+    searches[0].resolve([]);
+    await search;
+
+    expect(closed).toEqual([searches[0].finder]);
+    await expect(service.closeFinder()).resolves.toBe(false);
+  });
+
   test('closeFinder returns false after auto-closing finder', async () => {
     const closeSpy = jest.spyOn(ScreenLogic.FindUnits.prototype, 'close');
     await service.findLocalUnits(1);
@@ -72,15 +123,32 @@ describe('screenlogic service wrapper', () => {
     expect(closed).toBe(true);
   });
 
-  test('initWithUnit initializes unit connection', () => {
+  test('initWithUnit initializes unit connection', async () => {
     const initUnitSpy = jest.spyOn(ScreenLogic.screenlogic, 'initUnit');
-    expect(service.initWithUnit(dummyUnit)).toBe(true);
+    await expect(service.initWithUnit(dummyUnit)).resolves.toBe(true);
     expect(initUnitSpy).toHaveBeenCalledWith(dummyUnit);
   });
 
-  test('initConnection initializes explicit connection settings', () => {
+  test('initWithUnit rejects a unit without an address', async () => {
+    await expect(service.initWithUnit({ port: 80 })).rejects.toThrow('A valid local unit is required');
+  });
+
+  test('initWithUnit closes any existing connection before initializing', async () => {
+    const order = [];
+    jest.spyOn(ScreenLogic.screenlogic, 'closeAsync').mockImplementation(async () => {
+      order.push('close');
+      return true;
+    });
+    jest.spyOn(ScreenLogic.screenlogic, 'initUnit').mockImplementation(() => {
+      order.push('init');
+    });
+    await service.initWithUnit(dummyUnit);
+    expect(order).toEqual(['close', 'init']);
+  });
+
+  test('initConnection initializes explicit connection settings', async () => {
     const initSpy = jest.spyOn(ScreenLogic.screenlogic, 'init');
-    expect(service.initConnection('Test', '192.168.1.100', 10000, 'secret', 11)).toBe(true);
+    await expect(service.initConnection('Test', '192.168.1.100', 10000, 'secret', 11)).resolves.toBe(true);
     expect(initSpy).toHaveBeenCalledWith('Test', '192.168.1.100', 10000, 'secret', 11);
   });
 
@@ -140,22 +208,111 @@ describe('screenlogic service wrapper', () => {
     expect(result).toBe('ok');
   });
 
-  test('subscribeEquipmentState adds listener to screenlogic', () => {
-    const callback = jest.fn();
-    const spy = jest.spyOn(ScreenLogic.screenlogic, 'on').mockReturnThis();
-    service.subscribeEquipmentState(callback);
-    expect(spy).toHaveBeenCalledWith('equipmentState', callback);
+  describe('shutdown', () => {
+    test('unregisters the client, then closes the connection', async () => {
+      const order = [];
+      jest.spyOn(ScreenLogic.screenlogic, 'addClientAsync').mockResolvedValue({});
+      jest.spyOn(ScreenLogic.screenlogic, 'removeClientAsync').mockImplementation(async () => {
+        order.push('removeClient');
+      });
+      jest.spyOn(ScreenLogic.screenlogic, 'closeAsync').mockImplementation(async () => {
+        order.push('close');
+        return true;
+      });
+
+      await service.addClient();
+      await service.shutdown();
+      expect(order).toEqual(['removeClient', 'close']);
+    });
+
+    test('skips removeClient when no client was registered', async () => {
+      const removeSpy = jest.spyOn(ScreenLogic.screenlogic, 'removeClientAsync').mockResolvedValue({});
+      const closeSpy = jest.spyOn(ScreenLogic.screenlogic, 'closeAsync').mockResolvedValue(true);
+
+      await service.shutdown();
+      expect(removeSpy).not.toHaveBeenCalled();
+      expect(closeSpy).toHaveBeenCalled();
+    });
+
+    test('still closes the connection if removeClient fails', async () => {
+      jest.spyOn(ScreenLogic.screenlogic, 'addClientAsync').mockResolvedValue({});
+      jest.spyOn(ScreenLogic.screenlogic, 'removeClientAsync').mockRejectedValue(new Error('timed out'));
+      const closeSpy = jest.spyOn(ScreenLogic.screenlogic, 'closeAsync').mockResolvedValue(true);
+
+      await service.addClient();
+      await service.shutdown();
+      expect(closeSpy).toHaveBeenCalled();
+    });
+
+    test('gives up after the timeout when the controller does not answer', async () => {
+      jest.spyOn(ScreenLogic.screenlogic, 'addClientAsync').mockResolvedValue({});
+      jest.spyOn(ScreenLogic.screenlogic, 'removeClientAsync').mockReturnValue(new Promise(() => {}));
+
+      await service.addClient();
+      const started = Date.now();
+      await service.shutdown(50);
+      expect(Date.now() - started).toBeLessThan(1000);
+    });
   });
 
-  test('unsubscribeEquipmentState removes listener from screenlogic', () => {
-    const callback = jest.fn();
-    const spy = jest.spyOn(ScreenLogic.screenlogic, 'removeListener').mockReturnThis();
-    service.unsubscribeEquipmentState(callback);
-    expect(spy).toHaveBeenCalledWith('equipmentState', callback);
-  });
+  describe('equipment state subscription', () => {
+    test('subscribers receive equipmentState events until they unsubscribe', () => {
+      const callback = jest.fn();
+      service.subscribeEquipmentState(callback);
 
-  test('subscribeEquipmentState and unsubscribeEquipmentState are exported', () => {
-    expect(typeof service.subscribeEquipmentState).toBe('function');
-    expect(typeof service.unsubscribeEquipmentState).toBe('function');
+      ScreenLogic.screenlogic.emit('equipmentState', { airTemp: 80 });
+      expect(callback).toHaveBeenCalledWith({ airTemp: 80 });
+
+      service.unsubscribeEquipmentState(callback);
+      ScreenLogic.screenlogic.emit('equipmentState', { airTemp: 81 });
+      expect(callback).toHaveBeenCalledTimes(1);
+    });
+
+    test('attaches one listener to the unit however many subscribers there are', () => {
+      const first = jest.fn();
+      const second = jest.fn();
+      service.subscribeEquipmentState(first);
+      const count = ScreenLogic.screenlogic.listenerCount('equipmentState');
+      service.subscribeEquipmentState(second);
+      expect(ScreenLogic.screenlogic.listenerCount('equipmentState')).toBe(count);
+
+      service.unsubscribeEquipmentState(first);
+      service.unsubscribeEquipmentState(second);
+    });
+
+    test('subscribers keep receiving updates after a reconnect', async () => {
+      const callback = jest.fn();
+      service.subscribeEquipmentState(callback);
+
+      // node-screenlogic's closeAsync() removes every listener on the unit.
+      ScreenLogic.screenlogic.removeAllListeners('equipmentState');
+      jest.spyOn(ScreenLogic.screenlogic, 'connectAsync').mockResolvedValue(true);
+      await service.connect();
+
+      ScreenLogic.screenlogic.emit('equipmentState', { airTemp: 82 });
+      expect(callback).toHaveBeenCalledWith({ airTemp: 82 });
+      service.unsubscribeEquipmentState(callback);
+    });
+
+    test('a throwing subscriber does not stop other listeners', () => {
+      const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+      const failing = jest.fn(() => {
+        throw new Error('boom');
+      });
+      const other = jest.fn();
+      service.subscribeEquipmentState(failing);
+      service.subscribeEquipmentState(other);
+      // Like the resolver a pending getEquipmentState() call registers.
+      const pendingRequest = jest.fn();
+      ScreenLogic.screenlogic.once('equipmentState', pendingRequest);
+
+      ScreenLogic.screenlogic.emit('equipmentState', { airTemp: 83 });
+      expect(other).toHaveBeenCalled();
+      expect(pendingRequest).toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalled();
+
+      service.unsubscribeEquipmentState(failing);
+      service.unsubscribeEquipmentState(other);
+    });
   });
 });

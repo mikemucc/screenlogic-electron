@@ -1,60 +1,42 @@
 'use strict';
 
-const screenlogicService = require('./src/screenlogic-service');
+const { contextBridge, ipcRenderer } = require('electron');
+const service = require('./src/screenlogic-service');
 
-// Expose the ScreenLogic service directly to the renderer. Discovery,
-// connection, polling, and schedule management all run in the renderer,
-// which is the path that finds local controllers on macOS.
-window.screenlogic = {
-  discover: screenlogicService.findLocalUnits,
-  closeFinder: screenlogicService.closeFinder,
-  remoteLogin: screenlogicService.remoteLogin,
-  closeRemoteLogin: screenlogicService.closeRemoteLogin,
-  initUnit: screenlogicService.initWithUnit,
-  initConnection: screenlogicService.initConnection,
-  connect: screenlogicService.connect,
-  close: screenlogicService.close,
-  addClient: screenlogicService.addClient,
-  removeClient: screenlogicService.removeClient,
-  getVersion: screenlogicService.getVersion,
-  pingServer: screenlogicService.pingServer,
-  reconnect: screenlogicService.reconnect,
-  status: screenlogicService.status,
-  getSystemTime: screenlogicService.getSystemTime,
-  setSystemTime: screenlogicService.setSystemTime,
-  getWeatherForecast: screenlogicService.getWeatherForecast,
-  getHistoryData: screenlogicService.getHistoryData,
-  getAllCircuitNames: screenlogicService.getAllCircuitNames,
-  getNCircuitNames: screenlogicService.getNCircuitNames,
-  getCircuitNames: screenlogicService.getCircuitNames,
-  getCircuitDefinitions: screenlogicService.getCircuitDefinitions,
-  getEquipmentConfiguration: screenlogicService.getEquipmentConfiguration,
-  getEquipmentState: screenlogicService.getEquipmentState,
-  getCustomNames: screenlogicService.getCustomNames,
-  setCustomName: screenlogicService.setCustomName,
-  cancelDelay: screenlogicService.cancelDelay,
-  getControllerConfig: screenlogicService.getControllerConfig,
-  sendLightCommand: screenlogicService.sendLightCommand,
-  setCircuitRuntimeById: screenlogicService.setCircuitRuntimeById,
-  setCircuit: screenlogicService.setCircuit,
-  setCircuitState: screenlogicService.setCircuitState,
-  setSetPoint: screenlogicService.setSetPoint,
-  setCoolSetPoint: screenlogicService.setCoolSetPoint,
-  setHeatMode: screenlogicService.setHeatMode,
-  setPumpSpeed: screenlogicService.setPumpSpeed,
-  getPumpStatus: screenlogicService.getPumpStatus,
-  setScheduleEventById: screenlogicService.setScheduleEventById,
-  addNewScheduleEvent: screenlogicService.addNewScheduleEvent,
-  deleteScheduleEventById: screenlogicService.deleteScheduleEventById,
-  getScheduleData: screenlogicService.getScheduleData,
-  getChemHistoryData: screenlogicService.getChemHistoryData,
-  getChemicalData: screenlogicService.getChemicalData,
-  getIntellichlorConfig: screenlogicService.getIntellichlorConfig,
-  setIntellichlorOutput: screenlogicService.setIntellichlorOutput,
-  setIntellichlorIsActive: screenlogicService.setIntellichlorIsActive,
+// Discovery and the controller connection run here, in the renderer process,
+// which is the path that finds local controllers on macOS. The page itself
+// has no Node access (contextIsolation on, nodeIntegration off): it gets only
+// the functions below, the ones renderer.js uses. Each wrapper passes exactly
+// the arguments it names.
+contextBridge.exposeInMainWorld('screenlogic', {
+  discover: (searchTimeMs) => service.findLocalUnits(searchTimeMs),
+  initUnit: (unit) => service.initWithUnit(unit),
+  connect: () => service.connect(),
+  addClient: () => service.addClient(),
+  getEquipmentConfiguration: (senderId) => service.getEquipmentConfiguration(senderId),
+  getControllerConfig: (senderId) => service.getControllerConfig(senderId),
+  getEquipmentState: (senderId) => service.getEquipmentState(senderId),
+  getPumpStatus: (pumpId, senderId) => service.getPumpStatus(pumpId, senderId),
+  setCircuitState: (circuitId, state, senderId) => service.setCircuitState(circuitId, state, senderId),
+  cancelDelay: (senderId) => service.cancelDelay(senderId),
+  setSetPoint: (bodyIndex, temperature, senderId) => service.setSetPoint(bodyIndex, temperature, senderId),
+  setHeatMode: (bodyIndex, heatMode, senderId) => service.setHeatMode(bodyIndex, heatMode, senderId),
+  sendLightCommand: (command, senderId) => service.sendLightCommand(command, senderId),
   onEquipmentStateUpdate: (callback) => {
     const listener = (state) => callback(state);
-    screenlogicService.subscribeEquipmentState(listener);
-    return () => screenlogicService.unsubscribeEquipmentState(listener);
+    service.subscribeEquipmentState(listener);
+    return () => service.unsubscribeEquipmentState(listener);
   },
-};
+});
+
+// main.js asks for this before the window closes; it waits for the reply (up
+// to a timeout) so the controller connection is closed cleanly.
+ipcRenderer.on('screenlogic:shutdown', async () => {
+  try {
+    await service.shutdown();
+  } catch (err) {
+    console.error('ScreenLogic shutdown failed:', err);
+  } finally {
+    ipcRenderer.send('screenlogic:shutdown-complete');
+  }
+});
