@@ -14,10 +14,11 @@ one, but it runs a single cycle and does not repeat).
 ## What the user sees (decided)
 
 - A **calendar icon** in the header bar. Clicking it opens the Schedules
-  pane, and clicking it again closes it.
-- The pane is an **overlay**. It slides in from the right over the
-  dashboard cards and does not push or resize them. Esc, a ✕ button in
-  the pane and a click on the dimmed area outside it also close it.
+  pane.
+- The pane is an **overlay**. It slides in from the right, full height,
+  over the dashboard and does not push or resize it. It may cover the
+  calendar icon (the user's decision): a ✕ button in the pane closes it,
+  as do Esc and a click on the dimmed area outside it.
 - The pane opens on a **list** of schedules. Clicking a row opens that
   schedule in an **editor** inside the pane (the list/editor approach,
   "B" below).

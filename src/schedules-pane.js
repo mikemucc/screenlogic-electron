@@ -5,20 +5,12 @@
 // Bundled into out/renderer.js with renderer.js; it reaches the controller
 // only through window.screenlogic.
 const React = require('react');
-const { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } = React;
+const { useEffect, useState, useRef, useCallback, useMemo } = React;
 const e = React.createElement;
 const S = require('./schedules');
 
 // Several scheduleChanged messages can arrive for one change; fetch once.
 const REFRESH_DEBOUNCE_MS = 300;
-const PANE_MARGIN_PX = 12;
-
-// Where the pane's top edge goes, given the header's bottom edge in the
-// viewport. Below the header, so the calendar button that toggles the pane
-// stays visible; at the margin once the header has scrolled away.
-function paneTop(headerBottom) {
-  return Math.max(PANE_MARGIN_PX, headerBottom + PANE_MARGIN_PX);
-}
 
 const TABS = [
   { key: 'recurring', label: 'Recurring', empty: 'No recurring schedules.' },
@@ -373,22 +365,6 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
     paneRef.current?.focus();
   }, [open, load]);
 
-  const [top, setTop] = useState(PANE_MARGIN_PX);
-  useLayoutEffect(() => {
-    if (!open) return undefined;
-    const place = () => {
-      const header = document.querySelector('.header');
-      setTop(paneTop(header ? header.getBoundingClientRect().bottom : 0));
-    };
-    place();
-    window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, { passive: true });
-    return () => {
-      window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place);
-    };
-  }, [open]);
-
   // Schedules changed on the controller (from this app or any other).
   useEffect(() => {
     let timer = null;
@@ -479,12 +455,11 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
   return e(
     React.Fragment,
     null,
-    e('div', { className: `schedules-backdrop${open ? ' open' : ''}`, style: { top }, onClick: onClose, 'aria-hidden': 'true' }),
+    e('div', { className: `schedules-backdrop${open ? ' open' : ''}`, onClick: onClose, 'aria-hidden': 'true' }),
     e(
       'aside',
       {
         className: `schedules-pane${open ? ' open' : ''}`,
-        style: { top, height: `calc(100vh - ${top + PANE_MARGIN_PX}px)` },
         role: 'dialog',
         'aria-label': 'Schedules',
         'aria-hidden': open ? undefined : 'true',
@@ -530,4 +505,4 @@ function SchedulesPane({ open, onClose, circuitArray, heatModes, setPoints }) {
   );
 }
 
-module.exports = { SchedulesPane, ScheduleEditor, paneTop };
+module.exports = { SchedulesPane, ScheduleEditor };

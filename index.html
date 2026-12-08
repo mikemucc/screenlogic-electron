@@ -1129,20 +1129,19 @@
       transition: opacity var(--transition-med);
     }
 
-    /* top and height are set from the header's position (schedules-pane.js),
-       so the header and its calendar button stay visible. */
+    /* Full height on the right, over the header too: the ✕ closes it. */
     .schedules-pane {
       position: fixed;
-      right: 12px;
-      width: min(440px, calc(100vw - 24px));
+      top: 0;
+      right: 0;
+      height: 100vh;
+      width: min(440px, 100vw);
       display: flex;
       flex-direction: column;
       background: var(--bg-secondary);
-      border: 1px solid var(--border);
-      border-radius: var(--radius-lg);
-      box-shadow: var(--shadow-card-hover);
-      overflow: hidden;
-      transform: translateX(calc(100% + 24px));
+      border-left: 1px solid var(--border);
+      box-shadow: -8px 0 32px rgba(0, 0, 0, 0.4);
+      transform: translateX(100%);
       visibility: hidden;
       transition: transform var(--transition-med), visibility 0s linear 0.25s;
       z-index: 301;

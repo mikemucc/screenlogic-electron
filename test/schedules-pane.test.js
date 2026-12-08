@@ -2,7 +2,7 @@
 
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const { ScheduleEditor, paneTop } = require('../src/schedules-pane');
+const { ScheduleEditor } = require('../src/schedules-pane');
 
 const draft = {
   circuitId: 6,
@@ -55,17 +55,5 @@ describe('ScheduleEditor', () => {
     const html = renderEditor({ busy: false });
     expect(html).toContain('<fieldset class="schedule-editor-fields"');
     expect(html).not.toMatch(/<fieldset class="schedule-editor-fields" disabled/);
-  });
-});
-
-describe('paneTop', () => {
-  // The pane opens below the header, so the calendar button that toggles it
-  // stays visible and clickable.
-  test('places the pane just below the header', () => {
-    expect(paneTop(116)).toBe(128);
-  });
-
-  test('keeps a margin from the top when the header has scrolled away', () => {
-    expect(paneTop(-40)).toBe(12);
   });
 });
